@@ -11,7 +11,7 @@ These controls change how the board is shown without changing the design.
 
 ## Flipping the view
 
-Click **Flip view** in the top bar, or press its key, to look at the board from the back. The view mirrors so the back side reads correctly. The bottom strip shows BACK VIEW while flipped. Click again to return to the front.
+Click **Flip/Mirror** in the top bar, or press its key, to look at the board from the back. The view mirrors so the back side reads correctly. The bottom strip shows Mirrored Horizontally while flipped. Double-clicking a layer in the left pane also switches to its side (back layers flip the view, front layers return it to normal). Click again to return to the front.
 
 ## The X-ray overlay
 

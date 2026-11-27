@@ -34,6 +34,21 @@ UI.refreshLayerList = () => {
       if (typeof markDirty === "function") markDirty();   // persist the new active layer for reload
       UI.setDrawSide(l.side); // selecting the back image switches drawing to Back, etc.
       UI.autoXrayForLayer(l); // selecting the X-ray image turns on X-ray view
+      // double-click (2nd click; the 1st click rebuilt the card, so a native dblclick never fires)
+      // SHOWS this layer (solo, like the 1…0 keys) and switches the view to its side:
+      // back → mirrored, front → normal
+      if (e.detail >= 2){
+        if (View.split){
+          View.paneLayer.left = l.id; View.paneSide.left = l.side;
+          UI.refreshSplitControls();
+        } else {
+          for (const x of State.layers) x.visible = (x === l);
+          l.opacity = Math.max(l.opacity, 0.9);
+        }
+        if (typeof toggleFlip === "function" &&
+            ((l.side === "back" && !View.flip) || (l.side === "front" && View.flip))) toggleFlip();
+        UI.refreshLayerList(); requestRender();
+      }
     });
     card.querySelector(".vis").addEventListener("click", ()=>{ l.visible = !l.visible; UI.refreshLayerList(); requestRender(); });
     card.querySelector(".del").addEventListener("click", ()=>{

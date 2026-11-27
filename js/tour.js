@@ -21,7 +21,7 @@ const Tour = {
       text: "Drop PCB photos onto the canvas or press <b>+ Add</b> (or <b>+ URL</b>). Add front, back and inner layers. Then straighten each photo with <b>Rotate</b>, <b>Align</b> (4-point), <b>Crop</b>, <b>Deskew</b>, and set the real scale with <b>Calibrate</b>." },
     { sel: ["#left-panel > .panel-hint", "#tb-view"], place: "below",
       title: "2 · Layers & sides",
-      text: "Every photo is a layer — click one to make it active. Keys <b>1…0</b> switch which layer you look at. <b>Draw on</b> picks the copper side for new traces and parts, <b>Flip view</b> looks from the back, X-ray / Split show both sides at once." },
+      text: "Every photo is a layer — click one to make it active. Keys <b>1…0</b> switch which layer you look at. <b>Draw on</b> picks the copper side for new traces and parts, <b>Flip/Mirror</b> looks from the back, X-ray / Split show both sides at once." },
     { sel: "#toolbar .tool[data-tool='component']", place: "below",
       title: "3 · Place parts",
       text: "Pick the <b>Comp</b> tool (<b>C</b>), choose a footprint, then click the board over each part. Pads appear on top of your photo; drag a part to line it up. Hold <b>C</b> while clicking to jump straight to Custom parts." },

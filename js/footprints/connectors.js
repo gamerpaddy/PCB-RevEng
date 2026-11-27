@@ -57,11 +57,11 @@ Footprints.register({
     const n=p.pins, pt=parseFloat(p.pitch), pins=[];
     // signal pads: one SMD row (pad ≈ 0.6×pitch wide, connector-typical 1.3–1.8 mm long)
     const padW = pt*0.6, padH = Math.max(1.3, pt*1.6);
-    for (let i=0;i<n;i++) pins.push(_pin(i+1,(i-(n-1)/2)*pt,-padH/2,{w:padW,h:padH,tht:false}));
+    for (let i=0;i<n;i++) pins.push(_pin(i+1,(i-(n-1)/2)*pt,-padH/2,{w:padW,h:padH,tht:false,axis:"y"}));
     // mechanical anchor tabs at both ends
     const tabX = (n-1)/2*pt + pt + 1.0;
-    pins.push(_pin("MP1",-tabX, 1.2, {w:1.6,h:2.2,name:"MP",tht:false}));
-    pins.push(_pin("MP2", tabX, 1.2, {w:1.6,h:2.2,name:"MP",tht:false}));
+    pins.push(_pin("MP1",-tabX, 1.2, {w:1.6,h:2.2,name:"MP",tht:false,axis:"y"}));
+    pins.push(_pin("MP2", tabX, 1.2, {w:1.6,h:2.2,name:"MP",tht:false,axis:"y"}));
     return { label:"FPC 1×"+n+" P"+p.pitch, pins, body:{w:(n-1)*pt + 2*pt + 4, h:5.5},
       kicad:"Connector_FFC-FPC:FFC-FPC_Generic_1x"+String(n).padStart(2,"0")+"-1MP_P"+parseFloat(p.pitch).toFixed(2)+"mm" };
   }

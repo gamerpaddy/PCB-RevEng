@@ -42,7 +42,7 @@ Nothing is installed and nothing is uploaded. Everything runs locally in the bro
 
 ## Where things are on screen
 
-- The top bar holds the project buttons (New, Open, Save, Export Netlist), the tools (Select, Comp, Trace, Via, Cut, Note), the Draw on side selector, the view buttons (Flip view, Mask, Hide traces, X-ray, Split, Ratsnest, 3D), and the undo, history, Options, hotkey and help buttons.
+- The top bar holds the project buttons (New, Open, Save, Export Netlist), the tools (Select, Comp, Trace, Via, Cut, Note), the Draw on side selector, the view buttons (Flip/Mirror, Mask, Hide traces, X-ray, Split, Ratsnest, 3D), and the undo, history, Options, hotkey and help buttons.
 - The left panel lists your image layers at the top and your nets at the bottom.
 - The center is the board canvas.
 - The right panel is the Inspector, which shows the details of whatever you have selected.

@@ -76,7 +76,7 @@ UI.setStatusTool = (name) => { $("#status-tool").textContent = name.toUpperCase(
 UI.setStatusPos = (w) => {
   const u = (v)=> { const mm = v/State.pxPerMm; return UI.unit()==="mil" ? (mm/MM_PER_MIL).toFixed(0) : mm.toFixed(2); };
   $("#status-pos").textContent = `x ${w.x.toFixed(0)}  y ${w.y.toFixed(0)} px   (${u(w.x)}, ${u(w.y)} ${UI.unit()})`;
-  $("#status-zoom").textContent = "zoom " + (View.zoom*100).toFixed(0) + "%" + (View.flip ? "  ·  BACK VIEW" : "");
+  $("#status-zoom").textContent = "zoom " + (View.zoom*100).toFixed(0) + "%" + (View.flip ? "  ·  Mirrored Horizontally" : "");
 };
 UI.setHint = (t) => { const el = $("#status-hint"); if (el) el.textContent = t; };  // hint element removed; no-op
 /* hovered-pad readout (ref.pin · net) — cleared with "" */

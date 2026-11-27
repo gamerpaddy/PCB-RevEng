@@ -32,6 +32,17 @@ function _padMul(v, def){
   return Math.max(0.1, Math.min(6, n));
 }
 
+/* Which axis a pad's LENGTH runs along ("x" | "y" | "none"). Generators that know declare it
+   explicitly via pin.axis. Otherwise infer which body edge the pad sits on by comparing its
+   position NORMALISED to the body half-size — raw |x| vs |y| is wrong for any wide package
+   (e.g. a 16-pin SOIC has |x| up to 4.4 mm but its rows sit at only |y| = 3 mm). */
+function _padAxis(pin, body){
+  if (pin.axis === "x" || pin.axis === "y" || pin.axis === "none") return pin.axis;
+  const hw = Math.max(0.01, (body && body.w || 0) / 2), hh = Math.max(0.01, (body && body.h || 0) / 2);
+  if (!(body && body.w > 0 && body.h > 0)) return Math.abs(pin.xmm) >= Math.abs(pin.ymm) ? "x" : "y";
+  return Math.abs(pin.xmm) / hw >= Math.abs(pin.ymm) / hh ? "x" : "y";
+}
+
 /* resize/reposition pads after gen():
    · padScale — scales every pad (SMD footprints only)
    · padLen   — scales each pad along its LENGTH axis, i.e. radially outward from the
@@ -50,8 +61,12 @@ function applyPadAdjust(fp, p){
     let w = pin.w * gScale, h = pin.h * gScale;
     if (gLen !== 1){
       if (pin.shape === "circle"){ w *= gLen; h *= gLen; }            // round: no length axis
-      else if (Math.abs(pin.xmm) >= Math.abs(pin.ymm)) w *= gLen;      // pad points along X
-      else h *= gLen;                                                  // pad points along Y
+      else {
+        const ax = _padAxis(pin, fp.body);
+        if (ax === "x") w *= gLen;                                     // pad points along X
+        else if (ax === "y") h *= gLen;                                // pad points along Y
+        // "none" (e.g. an exposed centre pad): no outward direction → only padScale applies
+      }
     }
     const o = ov && ov[pin.num];
     if (o){

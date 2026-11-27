@@ -99,7 +99,7 @@ UI.buildHelp = () => {
     ["View", [
       ["Mouse wheel","Zoom at cursor"],["Space + drag / middle drag","Pan"],
       ["Arrow keys","Pan the view (Shift = half a screen per press)"],
-      [k("view.flip"),"Flip view (look from back)"],["Home / " + k("view.fit"),"Zoom to fit"],
+      [k("view.flip"),"Flip/Mirror (look from back)"],["Home / " + k("view.fit"),"Zoom to fit"],
       ["1 … 9, 0","Switch view to image layer 1–10 (or toggle visibility — see Board/display panel)"],
       [k("view.split"),"Split view — Front/Back side by side; 1…0 set the LEFT view's layer, Shift+1…0 the RIGHT"],
       ["^ (Shift = right pane)","Show NO image in this view (black backdrop)"],

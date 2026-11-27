@@ -26,8 +26,8 @@ Footprints.register({
     const n=p.pins, half=n/2, pt=parseFloat(p.pitch), w=parseFloat(p.width), pins=[];
     for (let i=0;i<half;i++){
       const x=(i-(half-1)/2)*pt;
-      pins.push(_pin(i+1, x, w/2, {w:pt*0.55,h:1.5}));
-      pins.push(_pin(n-i, x, -w/2,{w:pt*0.55,h:1.5}));
+      pins.push(_pin(i+1, x, w/2, {w:pt*0.55,h:1.5,axis:"y"}));
+      pins.push(_pin(n-i, x, -w/2,{w:pt*0.55,h:1.5,axis:"y"}));
     }
     let fam = "SOIC-"+n, kicad = "Package_SO:SOIC-"+n+"_3.9x4.9mm_P1.27mm";
     if (pt !== 1.27){
@@ -48,10 +48,10 @@ Footprints.register({
     const n=p.pins, side=n/4, pt=parseFloat(p.pitch), pins=[];
     const ext = (side-1)*pt/2, off = ext + pt*1.6;
     let num=1;
-    for (let i=0;i<side;i++) pins.push(_pin(num++,-off,-ext+i*pt,{w:1.4,h:pt*0.55})); // left, top→bottom
-    for (let i=0;i<side;i++) pins.push(_pin(num++,-ext+i*pt, off,{w:pt*0.55,h:1.4})); // bottom, L→R
-    for (let i=0;i<side;i++) pins.push(_pin(num++, off, ext-i*pt,{w:1.4,h:pt*0.55})); // right, bottom→top
-    for (let i=0;i<side;i++) pins.push(_pin(num++, ext-i*pt,-off,{w:pt*0.55,h:1.4})); // top, R→L
+    for (let i=0;i<side;i++) pins.push(_pin(num++,-off,-ext+i*pt,{w:1.4,h:pt*0.55,axis:"x"})); // left, top→bottom
+    for (let i=0;i<side;i++) pins.push(_pin(num++,-ext+i*pt, off,{w:pt*0.55,h:1.4,axis:"y"})); // bottom, L→R
+    for (let i=0;i<side;i++) pins.push(_pin(num++, off, ext-i*pt,{w:1.4,h:pt*0.55,axis:"x"})); // right, bottom→top
+    for (let i=0;i<side;i++) pins.push(_pin(num++, ext-i*pt,-off,{w:pt*0.55,h:1.4,axis:"y"})); // top, R→L
     const bw = ext*2 + pt;
     return { label:p.style+"-"+n+" P"+p.pitch, pins, body:{w:bw,h:bw},
       kicad: p.style==="QFP" ? "Package_QFP:LQFP-"+n+"_7x7mm_P"+p.pitch+"mm" : "Package_DFN_QFN:QFN-"+n+"_P"+p.pitch+"mm" };
@@ -79,15 +79,15 @@ Footprints.register({
     // pin 1 at bottom-left, numbering counter-clockwise — same convention as soic above
     for (let i = 0; i < half; i++){
       const x = (i - (half - 1)/2) * pt;
-      pins.push(_pin(i + 1, x,  rowY, {w:padW, h:padLen, tht:false}));
-      pins.push(_pin(n - i, x, -rowY, {w:padW, h:padLen, tht:false}));
+      pins.push(_pin(i + 1, x,  rowY, {w:padW, h:padLen, tht:false, axis:"y"}));
+      pins.push(_pin(n - i, x, -rowY, {w:padW, h:padLen, tht:false, axis:"y"}));
     }
     if (p.epad === "yes"){
       // conservative central pad — leaves clearance to the row pads and body edge
       const inset = 0.6, gap = 0.3;
       const epW = Math.max(0.5, bw - inset*2);
       const epH = Math.max(0.4, bh - (padLen + gap)*2);
-      pins.push(_pin("PAD", 0, 0, {w:epW, h:epH, tht:false, name:"PAD"}));
+      pins.push(_pin("PAD", 0, 0, {w:epW, h:epH, tht:false, name:"PAD", axis:"none"}));
     }
     return { label:"DFN-"+n+" "+bw+"×"+bh, pins, body:{w:bw, h:bh},
              kicad:"Package_DFN_QFN:DFN-"+n+(p.epad==="yes"?"-1EP":"")+"_"+bw+"x"+bh+"mm_P"+p.pitch+"mm" };
