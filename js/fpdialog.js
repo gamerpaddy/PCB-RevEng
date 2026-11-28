@@ -548,6 +548,7 @@ function buildFpSymRow(fp){
   const cur = FPD.symOverride || "auto";
   sel.innerHTML = [`<option value="auto"${cur==="auto"?" selected":""}>Auto (detect)</option>`]
     .concat(kinds.map(k => `<option value="${k}"${cur===k?" selected":""}>${SYM_LABELS[k]}</option>`))
+    .concat(`<option value="conn"${cur==="conn"?" selected":""}>Connector (pin slits)</option>`)
     .concat(`<option value="box"${cur==="box"?" selected":""}>Box / IC (generic)</option>`)
     .join("");
   row.style.display = "";

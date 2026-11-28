@@ -503,6 +503,20 @@ function _symKind(c){
   }
   return _autoSymKind(c);
 }
+/* Pin headers / sockets / terminal blocks draw like KiCad's Conn_01xNN / Conn_02xNN_Odd_Even:
+   a thin body with every pin shown as a short slit going INTO the body (instead of a generic
+   IC box). Auto-detected from the footprint family or a J / P / CN / CON / JP reference; the
+   inspector's "Schematic sym" picker can force it ("conn") or opt out ("box"). */
+const _CONN_FPS = new Set(["sip", "header2", "jstxh", "screw", "fpc"]);
+function schIsConnector(c){
+  const ov = c.symOverride, n = c.pins.length;
+  if (ov === "conn") return n >= 1;
+  if (ov === "box") return false;
+  if (ov && symFitsPinCount(ov, n)) return false;    // a concrete symbol pick wins
+  if (n < 2 || _autoSymKind(c)) return false;
+  return _CONN_FPS.has(c.fpId) || /^(J|P|CN|CON|JP)\d/i.test((c.ref || "").trim());
+}
+
 /* the resolved symbol definition for a component, or null when it should stay a box */
 function schSymFor(c){ const k = _symKind(c); return k ? SCH_SYM[k] : null; }
 
@@ -534,10 +548,32 @@ function schGeometry(){
     // R/C/L/D, transistors, LEDs, crystals… render as their real IEC/KiCad symbol;
     // everything else (ICs, multi-pin parts) stays a sized box, which is how KiCad
     // itself draws ICs (a background-filled rectangle with named pins).
-    const kind = _symKind(c);
+    const isConn = schIsConnector(c);
+    const kind = isConn ? null : _symKind(c);
     const sym = kind ? SCH_SYM[kind] : null;
     let w, h, pins, body, hideNums, hideNames;
-    if (sym){
+    if (isConn){
+      // KiCad Conn_01xNN / Conn_02xNN look: pins on a 2.54 pitch, body padded 1.27 beyond the
+      // first/last pin, each pin a slit (0.254 tall) running from the body edge halfway in.
+      // One row → body ±1.27 wide, all pins left; two rows → body ±2.54, slits from both sides.
+      const rows = Math.max(pl.leftN, pl.rightN, 1);
+      const two = pl.rightN > 0;
+      const bhw = two ? 2.54 : 1.27;                 // body half-width
+      const plen = 3.81, slit = 1.27;
+      h = rows * 2.54;
+      w = 2 * (bhw + plen);                          // includes the pin stubs → whole symbol is clickable
+      hideNums = false; hideNames = true;            // numbers above the pin lines; names ride on the net labels
+      pins = new Array(c.pins.length);
+      body = ['(rectangle (start ' + F(-bhw) + ' ' + F(h/2) + ') (end ' + F(bhw) + ' ' + F(-h/2) + ') (stroke (width 0.254) (type default)) (fill (type background)))'];
+      for (let i=0;i<c.pins.length;i++){
+        const pp = pl.place[i] || { side:0, slot:i };
+        const onLeft = pp.side === 0;
+        const y = (rows - 1) * 1.27 - pp.slot * 2.54;
+        pins[i] = { x: onLeft ? -(bhw + plen) : (bhw + plen), y, angle: onLeft ? 0 : 180, len: plen };
+        const x1 = onLeft ? -bhw : bhw, x2 = onLeft ? -bhw + slit : bhw - slit;
+        body.push('(rectangle (start ' + F(x1) + ' ' + (y + 0.127).toFixed(3) + ') (end ' + F(x2) + ' ' + (y - 0.127).toFixed(3) + ') (stroke (width 0.1524) (type default)) (fill (type none)))');
+      }
+    } else if (sym){
       w = sym.w; h = sym.h; body = sym.body;
       hideNums = sym.hideNums; hideNames = sym.hideNames;
       pins = new Array(c.pins.length);
@@ -588,7 +624,7 @@ function schGeometry(){
     }
     const bw = w + 2 * Math.max(leftExt, rightExt);   // symmetric envelope (de-overlap tests centred boxes)
     const bh = h + 2 * 2.54;                           // ref/value text above and below the box
-    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, isBox: !sym });
+    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, isBox: !sym && !isConn, isConn });
   }
   return geo;
 }

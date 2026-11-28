@@ -302,9 +302,11 @@ UI.inspectComponent = (c, selPin) => {
   // terminal count matches this part's pin count · Box/IC. Drives the KiCad schematic export.
   const symCur = c.symOverride || "auto";
   const symAuto = _autoSymKind(c);
-  const symOpts = [`<option value="auto"${symCur==="auto"?" selected":""}>Auto (${symAuto?SYM_LABELS[symAuto]:"box / IC"})</option>`]
+  const autoIsConn = !symAuto && schIsConnector({ ...c, symOverride: null });   // what Auto would pick
+  const symOpts = [`<option value="auto"${symCur==="auto"?" selected":""}>Auto (${symAuto?SYM_LABELS[symAuto]:autoIsConn?"connector":"box / IC"})</option>`]
     .concat(symKindsForPinCount(c.pins.length).map(k =>
       `<option value="${k}"${symCur===k?" selected":""}>${SYM_LABELS[k]}</option>`))
+    .concat(`<option value="conn"${symCur==="conn"?" selected":""}>Connector (pin slits)</option>`)
     .concat(`<option value="box"${symCur==="box"?" selected":""}>Box / IC (generic)</option>`)
     .join("");
   const sec = document.createElement("div");
@@ -373,7 +375,7 @@ UI.inspectComponent = (c, selPin) => {
     pushUndo("symbol type " + c.ref);
     const prevKind = _symKind(c);            // resolved symbol BEFORE the switch
     c.symOverride = (v === "auto") ? null : v;
-    if (v === "box"){
+    if (v === "box" || v === "conn"){
       // generic box has no canonical pin names → drop the ones a concrete symbol
       // auto-filled (BCE / GDS / …) so they don't linger as wrong labels
       clearAutoSymNames(c, prevKind);

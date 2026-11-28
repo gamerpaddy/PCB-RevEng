@@ -565,21 +565,17 @@ function wireCanvas(){
   // doesn't fire and dragging an object off-screen still auto-pans.)
   cv.addEventListener("pointerleave", () => { if (!Tools.drag) stopEdgeScroll(); UI.setStatusPad(""); Tools._readout = ""; if (View.cursorLabel){ View.cursorLabel = null; requestRender(); } });
   cv.addEventListener("dblclick", onDoubleClick);
-  let lastPlaceRC = 0; // timestamp of last right-click while placing (double = cancel)
   cv.addEventListener("contextmenu", e => {
     e.preventDefault();
     if (Tools.name === "trace" && Tools.tracePts){ finishTrace(); return; }
-    // while a component is armed for placement, a double right-click cancels it
+    // while a component is armed for placement, a right-click resets the tool exactly like
+    // pressing Esc and then C: the armed part is dropped and the component tool is re-armed
+    // fresh (footprint selector / quick add again), instead of opening the context menu
     if (Tools.name === "component" && Tools.pending){
-      const now = Date.now();
-      if (now - lastPlaceRC < 450){
-        lastPlaceRC = 0;
-        UI.hideContextMenu();
-        setTool("select");
-        UI.toast("Placement cancelled");
-        return;
-      }
-      lastPlaceRC = now;
+      UI.hideContextMenu();
+      setTool("select");      // = Esc
+      setTool("component");   // = C
+      return;
     }
     const pt = canvasPoint(e);
     updatePane(pt);
