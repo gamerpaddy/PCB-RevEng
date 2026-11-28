@@ -13,7 +13,9 @@ function componentDown(w, e){
   // no footprint armed → the experimental quick-add popup (if enabled) or the selector;
   // Shift-click always opens the full footprint selector, even with quick-add on
   if (!Tools.pending){
-    if (!QuickAdd.enabled() || (e && e.shiftKey)) UI.openFootprintDialog(); else QuickAdd.open(w);
+    // default: click = quick add, Shift = selector; Options → "Component click" swaps them
+    const wantSelector = UI.qaSwapped() ? !(e && e.shiftKey) : !!(e && e.shiftKey);
+    if (!QuickAdd.enabled() || wantSelector) UI.openFootprintDialog(); else QuickAdd.open(w);
     return;
   }
   const p = Tools.pending;
@@ -70,6 +72,7 @@ function componentDown(w, e){
       if (pd){ if (pd.name) cp.name = pd.name; if (pd.netId != null) cp.netId = pd.netId; }
     }
   }
+  if (p.allowLink) comp.allowLink = true;   // custom part flagged as a connector (Page Linker allowed)
   if (p.bom) comp.bom = JSON.parse(JSON.stringify(p.bom));
   State.components.push(comp);
   autoConnectPins(comp);   // pins dropped on existing copper inherit its net (e.g. plated mounting hole over a trace)

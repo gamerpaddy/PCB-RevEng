@@ -901,6 +901,7 @@ function resetProject(){
   State.viaR = 5;      // 1 mm Ø
   State.viaHole = 2.5; // 0.5 mm Ø
   State.traceW = 5;
+  if (typeof UI !== "undefined" && UI.applyDefaultSizes) UI.applyDefaultSizes();   // Options: default sizes for new projects (off by default)
   State.compView = "side";
   State.traceView = "active";
   State.overlapCheck = true;

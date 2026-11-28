@@ -248,6 +248,7 @@
     <div class="dlg-title">Footprint selector</div>
     <div class="fp-body">
       <div class="fp-left">
+        <input id="fp-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search… 0603 · soic 16 · usb · sot-23-5" title="Search footprints by name, package or size. Enter picks the first result · Esc clears · Ctrl+F focuses this box">
         <div id="fp-cats"></div>
       </div>
       <div class="fp-mid">
@@ -264,6 +265,7 @@
         <label>Part name <input id="fp-part" placeholder="e.g. LM358"></label>
         <label>KiCad footprint <input id="fp-kicad" placeholder="lib:name"></label>
         <label id="fp-sym-row" style="display:none">Schematic symbol <select id="fp-sym"></select></label>
+        <label id="fp-link-row" style="display:none;flex-direction:row;align-items:center;gap:6px" title="Normally parts with a U / R / C / Q… reference can't use the Page Linker. Tick this if the custom part is a connector that links to another page."><input type="checkbox" id="fp-allowlink" style="width:auto"> Allow Page Linker (it's a connector)</label>
         <div class="dlg-buttons">
           <button id="fp-cancel">Cancel</button>
           <button id="fp-ok" class="primary">Place (click on board)</button>
@@ -409,6 +411,18 @@
             <option value="mil">Mils / thou (mil)</option>
           </select>
         </div>
+        <div class="set-row">
+          <label for="set-pinlabels" title="Draw each pad's number (and name, if it has one) as small text on the pad once you zoom in far enough for it to fit.">Pin labels</label>
+          <select id="set-pinlabels">
+            <option value="off">Off</option>
+            <option value="on">On — number &amp; name on pads when zoomed in (min zoom below)</option>
+          </select>
+          <div class="set-hint">Small text on each pad of the Visual view; appears as the pads get big enough on screen.</div>
+        </div>
+        <div class="set-row" id="set-pinlabels-zoom-row">
+          <label for="set-pinlabels-zoom" title="Pin labels only appear once the view is zoomed in to at least this level (the zoom % shown in the status bar).">Pin labels min zoom <span id="set-pinlabels-zoom-val"></span></label>
+          <input type="range" id="set-pinlabels-zoom" min="100" max="500" step="25">
+        </div>
       </div>
 
       <!-- ---- Input & snap: mouse, keys, snapping, edge scroll ---- -->
@@ -429,6 +443,22 @@
             <option value="switch">Switch view to layer</option>
             <option value="toggle">Toggle layer visibility</option>
           </select>
+        </div>
+        <div class="set-row">
+          <label for="set-qaswap" title="With the Place component tool and no part armed, which popup a click on the board opens. Shift-click opens the other one.">Component click</label>
+          <select id="set-qaswap">
+            <option value="quick">Quick add (Shift = footprint selector)</option>
+            <option value="selector">Footprint selector (Shift = quick add)</option>
+          </select>
+          <div class="set-hint">What a click opens with the Place component tool; Shift-click opens the other.</div>
+        </div>
+        <div class="set-row">
+          <label for="set-fpsearchfocus" title="Whether the footprint selector opens with its search box focused. While the box is focused, typing goes into it — so the 1–9 category hotkeys are unavailable until you press Esc (Esc leaves the box, a second Esc closes the selector).">Footprint search focus</label>
+          <select id="set-fpsearchfocus">
+            <option value="off">Off — hotkeys 1–9 work on open</option>
+            <option value="on">On — start typing to search</option>
+          </select>
+          <div class="set-hint">Ctrl+F focuses the search box either way. Esc leaves the box; Esc again closes the selector.</div>
         </div>
         <div class="set-row">
           <label for="set-edgescroll" title="Automatically pan the view when you drag a part / place a component near the edge of the window (handy on a touchpad).">Edge auto-scroll</label>
@@ -473,6 +503,27 @@
             <option value="30000">30 seconds</option>
             <option value="0">Off</option>
           </select>
+        </div>
+        <div class="set-row">
+          <label for="set-defsizes" title="Start every new project with the via / trace sizes below instead of the built-in 1.0 / 0.5 / 0.5 mm.">Default via &amp; trace sizes</label>
+          <select id="set-defsizes">
+            <option value="off">Off (built-in sizes)</option>
+            <option value="on">On — use the sizes below</option>
+          </select>
+          <div class="set-hint">Applies to new projects (New / startup), not to projects you open.</div>
+        </div>
+        <div class="set-row" id="set-defsizes-row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <label style="width:auto">Via Ø <input type="number" id="set-defvia" min="0.1" max="20" step="0.05" style="width:62px"> mm</label>
+          <label style="width:auto">Drill Ø <input type="number" id="set-defhole" min="0.05" max="20" step="0.05" style="width:62px"> mm</label>
+          <label style="width:auto">Trace <input type="number" id="set-deftrace" min="0.05" max="20" step="0.05" style="width:62px"> mm</label>
+        </div>
+        <div class="set-row">
+          <label for="set-inspdef" title="When you type a size into the inspector for a selected via or trace, also use it for the vias / traces you place afterwards.">Inspector sets defaults</label>
+          <select id="set-inspdef">
+            <option value="off">Off</option>
+            <option value="on">On</option>
+          </select>
+          <div class="set-hint">Changing a selected via's size / drill or a trace's width also becomes the size of new vias / traces.</div>
         </div>
         <div class="set-row" title="Options (hotkeys, units, view toggles, panel sizes…) are stored per-browser, not in the project file. Export them to move your setup to another browser or machine.">
           <label>Options file</label>
@@ -883,7 +934,7 @@
 </div>
 
 
-<script src="js/state.js?v=81"></script>
+<script src="js/state.js?v=82"></script>
 <script src="js/footprints/core.js?v=53"></script>
 <script src="js/footprints/passives.js?v=58"></script>
 <script src="js/footprints/discrete.js?v=52"></script>
@@ -896,15 +947,15 @@
 <script src="js/view/geom.js?v=92"></script>
 <script src="js/view/hittest.js?v=94"></script>
 <script src="js/view/render.js?v=108"></script>
-<script src="js/view/draw.js?v=101"></script>
+<script src="js/view/draw.js?v=105"></script>
 <script src="js/view/overlays.js?v=97"></script>
 <script src="js/layerstack.js?v=55"></script>
-<script src="js/tools/core.js?v=135"></script>
+<script src="js/tools/core.js?v=137"></script>
 <script src="js/tools/select.js?v=131"></script>
 <script src="js/tools/trace.js?v=117"></script>
 <script src="js/tools/via.js?v=116"></script>
 <script src="js/tools/checker.js?v=111"></script>
-<script src="js/tools/ops.js?v=127"></script>
+<script src="js/tools/ops.js?v=129"></script>
 <script src="js/align.js?v=65"></script>
 <script src="js/alignobj.js?v=1"></script>
 <script src="js/keymap.js?v=70"></script>
@@ -914,26 +965,27 @@
 <script src="js/easyeda.js?v=4"></script>
 <script src="js/gencad.js?v=5"></script>
 <script src="js/gerber.js?v=1"></script>
-<script src="js/ui/core.js?v=109"></script>
+<script src="js/ui/core.js?v=112"></script>
 <script src="js/ui/layers.js?v=109"></script>
 <script src="js/ui/nets.js?v=107"></script>
 <script src="js/ui/parts.js?v=108"></script>
-<script src="js/ui/inspector.js?v=117"></script>
+<script src="js/ui/inspector.js?v=120"></script>
 <script src="js/ui/dialogs.js?v=115"></script>
 <script src="js/ui/misc.js?v=113"></script>
 <script src="js/lcsc.js?v=1"></script>
 <script src="js/kicadsearch.js?v=52"></script>
-<script src="js/fpdialog.js?v=64"></script>
+<script src="js/fpdialog.js?v=71"></script>
+
 <script src="js/quickadd.js?v=22"></script>
 <script src="js/schematic.js?v=44"></script>
-<script src="js/boards.js?v=13"></script>
+<script src="js/boards.js?v=16"></script>
 <script src="js/netstab.js?v=5"></script>
 <script src="js/projects.js?v=9"></script>
 <script src="js/ai.js?v=5"></script>
 <script src="js/autosave.js?v=60"></script>
 <script src="js/multiplayer.js?v=18"></script>
 <script src="js/tour.js?v=1"></script>
-<script src="js/main.js?v=141"></script>
+<script src="js/main.js?v=147"></script>
 
 </body>
 </html>

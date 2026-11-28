@@ -158,6 +158,45 @@ UI.edgeMargin = () => { const v = parseInt(localStorage.getItem("pcbreveng.edgeM
 UI.edgeSpeed = () => { const v = parseFloat(localStorage.getItem("pcbreveng.edgeSpeed"));
   return (v >= 2 && v <= 40) ? v : 12; };
 
+/* Place-component click: false (default) = click opens quick add, Shift-click the footprint
+   selector; true = swapped (click → selector, Shift-click → quick add). Options → Input. */
+UI.qaSwapped = () => localStorage.getItem("pcbreveng.qaSwap") === "on";
+
+/* Footprint selector: open with the search box focused (default OFF so the 1–9 category
+   hotkeys work on open). Options → Input. */
+UI.fpSearchAutoFocus = () => localStorage.getItem("pcbreveng.fpSearchFocus") === "on";
+
+/* Default via / trace sizes (Options → General). Two independent per-browser prefs, both
+   OFF by default:
+   · defSizesOn   — new projects (and the empty startup board) start with the via Ø / drill Ø /
+                    trace width below instead of the built-in 1 / 0.5 / 0.5 mm
+   · inspSetsDef  — typing a size into the inspector for a selected via / trace ALSO makes it
+                    the default for vias / traces you place afterwards (State.viaR / viaHole /
+                    traceW, the same defaults the Via / Trace tool panels edit) */
+UI.defSizesOn = () => localStorage.getItem("pcbreveng.defSizes") === "on";
+UI.defSizeMm = (key) => {
+  const dflt = { via: 1, hole: 0.5, trace: 0.5 }[key];
+  const v = parseFloat(localStorage.getItem("pcbreveng.defSize." + key));
+  return (v > 0 && v < 50) ? v : dflt;
+};
+UI.inspSetsDefault = () => localStorage.getItem("pcbreveng.inspSetsDef") === "on";
+/* a size was just typed into the inspector for a selected object → maybe adopt it as the
+   default for new ones. kind: "via" | "hole" | "trace"; px: radius (via/hole) or width (trace) */
+UI.adoptInspSize = (kind, px) => {
+  if (!UI.inspSetsDefault() || !(px > 0)) return;
+  if (kind === "via") State.viaR = Math.max(1, px);
+  else if (kind === "hole") State.viaHole = Math.max(0.5, px);
+  else if (kind === "trace") State.traceW = Math.max(0.05, px);
+};
+/* apply the stored default sizes to State (no-op while the option is off) */
+UI.applyDefaultSizes = () => {
+  if (!UI.defSizesOn()) return;
+  const ppm = State.pxPerMm || 10;
+  State.viaR    = Math.max(1,    UI.defSizeMm("via")   * ppm / 2);
+  State.viaHole = Math.max(0.5,  UI.defSizeMm("hole")  * ppm / 2);
+  State.traceW  = Math.max(0.05, UI.defSizeMm("trace") * ppm);
+};
+
 /* measurement units (user preference, persisted) */
 UI.unit = () => localStorage.getItem("pcbreveng.unit") || "mm";
 const MM_PER_MIL = 0.0254;

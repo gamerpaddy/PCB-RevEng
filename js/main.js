@@ -26,7 +26,8 @@ window.addEventListener("DOMContentLoaded", () => {
   wireKeyboard();
   wireFiles();
   wireSettings();
-  restoreHideFlags();                   // re-apply persisted Hide toggles (View flag + checkbox)
+  UI.applyDefaultSizes();               // empty startup board uses the Options default via/trace sizes (if enabled)
+  restoreHideFlags();                  // re-apply persisted Hide toggles (View flag + checkbox)
   wirePanelResizer("#right-resizer", "#right-panel", "pcbreveng.inspW", "right");
   wirePanelResizer("#left-resizer",  "#left-panel",  "pcbreveng.leftW",  "left");
   Resolver.wire();
@@ -359,6 +360,45 @@ function wireSettings(){
     try { localStorage.setItem("pcbreveng.edgeSpeed", String(v)); } catch(ex){}
     $("#set-edge-speed-val").textContent = v + " px";
   });
+  View.pinLabels = localStorage.getItem("pcbreveng.pinLabels") !== "off";   // default ON
+  View.pinLabelMinZoom = (() => { const v = parseInt(localStorage.getItem("pcbreveng.pinLabelZoom"), 10); return (v >= 100 && v <= 500) ? v : 300; })();
+  $("#set-pinlabels").addEventListener("change", e => {
+    View.pinLabels = e.target.value === "on";
+    try { localStorage.setItem("pcbreveng.pinLabels", View.pinLabels ? "on" : "off"); } catch(ex){}
+    syncPinLabelRows();
+    requestRender();
+  });
+  $("#set-pinlabels-zoom").addEventListener("input", e => {
+    const v = Math.max(100, Math.min(500, parseInt(e.target.value, 10) || 300));
+    View.pinLabelMinZoom = v;
+    $("#set-pinlabels-zoom-val").textContent = v + "%";
+    try { localStorage.setItem("pcbreveng.pinLabelZoom", String(v)); } catch(ex){}
+    requestRender();
+  });
+  $("#set-defsizes").addEventListener("change", e => {
+    try { localStorage.setItem("pcbreveng.defSizes", e.target.value === "on" ? "on" : "off"); } catch(ex){}
+    syncDefSizeRows();
+    UI.toast(UI.defSizesOn() ? "New projects start with your default via / trace sizes" : "New projects use the built-in via / trace sizes");
+  });
+  for (const [id, key] of [["#set-defvia", "via"], ["#set-defhole", "hole"], ["#set-deftrace", "trace"]]){
+    $(id).addEventListener("change", e => {
+      const v = parseFloat(e.target.value);
+      if (v > 0 && v < 50) { try { localStorage.setItem("pcbreveng.defSize." + key, String(v)); } catch(ex){} }
+      e.target.value = UI.defSizeMm(key);   // snap back to the stored value if the entry was invalid
+    });
+  }
+  $("#set-inspdef").addEventListener("change", e => {
+    try { localStorage.setItem("pcbreveng.inspSetsDef", e.target.value === "on" ? "on" : "off"); } catch(ex){}
+    UI.toast(UI.inspSetsDefault() ? "Inspector size edits now also set the default for new vias / traces" : "Inspector size edits only change the selected object");
+  });
+  $("#set-qaswap").addEventListener("change", e => {
+    try { localStorage.setItem("pcbreveng.qaSwap", e.target.value === "selector" ? "on" : "off"); } catch(ex){}
+    UI.toast(UI.qaSwapped() ? "Component click → footprint selector (Shift = quick add)" : "Component click → quick add (Shift = footprint selector)");
+  });
+  $("#set-fpsearchfocus").addEventListener("change", e => {
+    try { localStorage.setItem("pcbreveng.fpSearchFocus", e.target.value === "on" ? "on" : "off"); } catch(ex){}
+    UI.toast(UI.fpSearchAutoFocus() ? "Footprint selector opens with the search box focused" : "Footprint selector opens with hotkeys 1–9 active");
+  });
   const kmode = $("#set-keymode");
   kmode.value = UI.layerKeyMode();
   kmode.addEventListener("change", ()=>{
@@ -390,6 +430,32 @@ function syncSettings(){
   { const em = UI.edgeMargin(); $("#set-edge-margin").value = em; $("#set-edge-margin-val").textContent = em + " px"; }
   { const es = UI.edgeSpeed();  $("#set-edge-speed").value  = es; $("#set-edge-speed-val").textContent  = es + " px"; }
   syncEdgeScrollRows();
+  $("#set-fpsearchfocus").value = UI.fpSearchAutoFocus() ? "on" : "off";
+  $("#set-qaswap").value = UI.qaSwapped() ? "selector" : "quick";
+  $("#set-pinlabels").value = View.pinLabels ? "on" : "off";
+  $("#set-pinlabels-zoom").value = View.pinLabelMinZoom;
+  $("#set-pinlabels-zoom-val").textContent = View.pinLabelMinZoom + "%";
+  syncPinLabelRows();
+  $("#set-defsizes").value = UI.defSizesOn() ? "on" : "off";
+  $("#set-defvia").value = UI.defSizeMm("via");
+  $("#set-defhole").value = UI.defSizeMm("hole");
+  $("#set-deftrace").value = UI.defSizeMm("trace");
+  $("#set-inspdef").value = UI.inspSetsDefault() ? "on" : "off";
+  syncDefSizeRows();
+}
+
+/* grey out the min-zoom slider while pin labels are off */
+function syncPinLabelRows(){
+  const on = !!View.pinLabels;
+  const row = $("#set-pinlabels-zoom-row"); if (row) row.style.opacity = on ? "" : "0.4";
+  const sl = $("#set-pinlabels-zoom"); if (sl) sl.disabled = !on;
+}
+
+/* grey out the default-size inputs while that option is off */
+function syncDefSizeRows(){
+  const on = UI.defSizesOn();
+  const row = $("#set-defsizes-row"); if (row) row.style.opacity = on ? "" : "0.4";
+  for (const id of ["#set-defvia", "#set-defhole", "#set-deftrace"]){ const el = $(id); if (el) el.disabled = !on; }
 }
 
 /* grey out the margin/speed rows when edge auto-scroll is switched off */

@@ -67,7 +67,9 @@ const Boards = {
 
     // selections/drags point into the old page's arrays — drop them
     if (typeof Tools !== "undefined"){
-      Tools.drag = null; Tools.padEdit = null; Tools.pending = null; Tools.ghostScale = 1;
+      // (Tools.pending / ghostScale are deliberately kept: the armed footprint isn't tied to
+      //  a page, and clearing them left the ghost showing while a click only reopened the picker)
+      Tools.drag = null; Tools.padEdit = null;
       // an in-progress trace route holds points in the OLD page's coordinates/arrays
       Tools.tracePts = null; Tools.traceStartSnap = null; Tools.traceWidth = null;
       Tools.addPinFor = null;
@@ -444,7 +446,7 @@ const Boards = {
       for (const o of b.components){
         if (o.id === c.id) continue;
         // same rule as the inspector section: passives/ICs/crystals/… can't be a link END either
-        if (Boards._unlinkable.test((o.ref || "").trim())) continue;
+        if (!o.allowLink && Boards._unlinkable.test((o.ref || "").trim())) continue;   // …unless it's flagged as a connector
         cands.push({
           id: o.id,
           label: `${b.name} — ${o.ref}  (${o.pins.length} pins${o.value ? ", " + o.value : ""})`,
@@ -583,17 +585,38 @@ const Boards = {
   _unlinkable: /^(r|c|l|d|u|q|y|x|xt|vr|rv|zd|rn|ra|fb|led|ic|t)\s*\d/i,
 
   // same visibility rule as linkSection — used by the right-click menus too
+  // c.allowLink (set from the inspector toggle) overrides the ref-prefix rule — e.g. a custom
+  // part annotated U1 / X1 that is really a connector
   canLink(c){
     if (Boards.compLinks(c).length) return true;
-    return State.boards.length > 1 && !Boards._unlinkable.test((c.ref || "").trim());
+    return State.boards.length > 1 && (!!c.allowLink || !Boards._unlinkable.test((c.ref || "").trim()));
   },
 
   linkSection(box, c){
     const links = Boards.compLinks(c);
-    if (!links.length && State.boards.length <= 1) return;   // single-page project, nothing linked → stay out of the way
-    if (!links.length && Boards._unlinkable.test((c.ref || "").trim())) return;
+    const ruleHidden = Boards._unlinkable.test((c.ref || "").trim());   // R/C/U/Q… prefix → not a connector by default
+    // single-page project, nothing linked → stay out of the way (custom parts still get the
+    // toggle so it can be set up before a second page exists)
+    if (!links.length && State.boards.length <= 1 && !(ruleHidden && c.fpId === "customfp")) return;
     const sec = document.createElement("div");
     sec.className = "insp-section";
+    // the toggle that lets such a part (e.g. a custom connector named U3) use the Page Linker
+    const allowToggle = (checked, locked) => `<div class="insp-row"><label title="Parts with a reference like ${escAttr((c.ref || "U1").replace(/\d+.*$/, ""))}… are normally not offered the Page Linker. Tick this if the part is really a connector.">Linker</label>
+        <label style="display:flex;align-items:center;gap:6px;width:auto;color:#aab4c2;font-size:11px"><input type="checkbox" id="i-xlink-allow" ${checked ? "checked" : ""} ${locked ? "disabled" : ""}>Allow Page Linker (part is a connector)</label></div>`;
+    const wireAllow = () => {
+      const cb = sec.querySelector("#i-xlink-allow");
+      if (cb) cb.addEventListener("change", () => {
+        pushUndo((cb.checked ? "allow" : "disallow") + " page linker " + c.ref);
+        if (cb.checked) c.allowLink = true; else delete c.allowLink;
+        UI.refreshInspector();
+      });
+    };
+    if (!links.length && ruleHidden && !c.allowLink){
+      sec.innerHTML = `<div class="insp-title" style="font-size:11px">Off-page links</div>${allowToggle(false, false)}`;
+      box.appendChild(sec);
+      wireAllow();
+      return;
+    }
     const rows = links.map(l => {
       const o = Boards.linkOther(l, c);
       if (!o) return "";
@@ -605,11 +628,13 @@ const Boards = {
     sec.innerHTML = `
       <div class="insp-title" style="font-size:11px">Off-page links</div>
       ${rows}
+      ${ruleHidden ? allowToggle(!!c.allowLink, links.length > 0) : ""}
       <div class="insp-actions">
-        <button id="i-xlink-add">Page Linker…</button>
+        <button id="i-xlink-add"${State.boards.length <= 1 && !links.length ? ' disabled title="Add a second page first (+ tab at the bottom)"' : ""}>Page Linker…</button>
         ${links.length ? `<button id="i-xlink-sync" title="Re-join nets across all of this part's links (honours each link's pin map)">Sync nets</button>` : ""}
       </div>`;
     box.appendChild(sec);
+    wireAllow();
     sec.querySelector("#i-xlink-add").addEventListener("click", () => Boards.openLinkDialog(c));
     const sync = sec.querySelector("#i-xlink-sync");
     if (sync) sync.addEventListener("click", () => { pushUndo("sync off-page nets " + c.ref); Boards.syncLinkNets(c); });

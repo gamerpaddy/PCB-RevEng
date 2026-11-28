@@ -6,6 +6,21 @@ UI.refreshInspector = () => {
   const box = $("#inspector");
   const sel = UI.sel;
   box.innerHTML = "";
+  // Via / Trace tool armed while the OTHER kind is selected (a via with the trace tool, a
+  // trace with the via tool) → show the armed tool's panel, not the stale selection's.
+  // (Selection of the tool's own kind keeps its object inspector so it stays editable.)
+  if (typeof Tools !== "undefined" && (Tools.name === "via" || Tools.name === "trace")){
+    const kinds = new Set();
+    if (sel) kinds.add(sel.type);
+    if (UI.traceSel.length) kinds.add("trace");
+    if (UI.pinSel.length) kinds.add("pin");
+    if (UI.boxSel) for (const s of UI.boxSel) kinds.add(s.type);
+    const other = Tools.name === "via" ? "trace" : "via";
+    if (kinds.has(other) && !kinds.has(Tools.name) && !kinds.has("pin") && !kinds.has("comp") && !kinds.has("note")){
+      if (Tools.name === "via") UI.inspectViaTool(); else UI.inspectTraceTool();
+      return;
+    }
+  }
   if (UI.pinSel.length){ UI.inspectMultiPins(); return; }
   if (UI.traceSel.length){ UI.inspectMultiTraces(); return; }
   if (UI.boxSel && UI.boxSel.length){ UI.inspectBoxSel(); return; }
@@ -116,9 +131,11 @@ UI.inspectBoxSel = () => {
     const vias = UI.boxSel.map(s => s.via);
     const applyR = (mm) => { if (!(mm > 0)) return; pushUndo("via size ×" + vias.length);
       for (const v of vias) v.r = Math.max(1, mm*State.pxPerMm/2);
+      if (vias.every(v => v.kind !== "pth")) UI.adoptInspSize("via", Math.max(1, mm*State.pxPerMm/2));
       UI.refreshInspector(); requestRender(); };
     const applyH = (mm) => { if (!(mm > 0)) return; pushUndo("via drill ×" + vias.length);
       for (const v of vias) v.hole = Math.max(0.5, mm*State.pxPerMm/2);
+      if (vias.every(v => v.kind !== "pth")) UI.adoptInspSize("hole", Math.max(0.5, mm*State.pxPerMm/2));
       UI.refreshInspector(); requestRender(); };
     sec.querySelector("#i-bxvr-mm").addEventListener("change",  e => applyR(parseFloat(e.target.value)||0));
     sec.querySelector("#i-bxvr-mil").addEventListener("change", e => applyR((parseFloat(e.target.value)||0) * MM_PER_MIL));
@@ -128,6 +145,7 @@ UI.inspectBoxSel = () => {
     const traces = UI.boxSel.map(s => s.trace);
     const applyW = (px) => { if (!(px > 0)) return; pushUndo("trace width ×" + traces.length);
       for (const t of traces) t.width = Math.max(0.05, px);
+      UI.adoptInspSize("trace", Math.max(0.05, px));
       UI.refreshInspector(); requestRender(); };
     sec.querySelector("#i-bxtwmm").addEventListener("change",  e => applyW((parseFloat(e.target.value)||0) * State.pxPerMm));
     sec.querySelector("#i-bxtwmil").addEventListener("change", e => applyW((parseFloat(e.target.value)||0) * MM_PER_MIL * State.pxPerMm));
@@ -203,6 +221,7 @@ UI.inspectMultiTraces = () => {
   const applyAllW = (px) => {
     if (!(px > 0)) return;
     pushUndo("trace width"); for (const t of UI.traceSel) t.width = Math.max(0.05, px);
+    UI.adoptInspSize("trace", Math.max(0.05, px));
     UI.refreshInspector(); requestRender();
   };
   sec.querySelector("#i-tswmm").addEventListener("change",  e => applyAllW((parseFloat(e.target.value)||0) * State.pxPerMm));
@@ -243,6 +262,37 @@ function isResistorRef(ref){
   const p = m ? m[1].toUpperCase() : "";
   return p === "R" || p === "RN" || p === "RP";
 }
+
+/* pin-table row order (indices into c.pins). Modes: "num" (default; pin number),
+   "name" (unnamed pins last), "net" (unnetted last). Every mode ties back to natural
+   pin-number order, so a SOIC whose pins are stored 1,8,2,7,… lists as 1,2,3,4,… */
+UI.pinSortMode = () => {
+  const v = localStorage.getItem("pcbreveng.pinSort");
+  return (v === "net" || v === "name") ? v : "num";
+};
+UI.pinOrder = (c, fp, mode) => {
+  const n = c.pins.length;
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const cmpStr = (a, b) => collator.compare(String(a), String(b));
+  const num = (i) => c.pins[i].num != null ? c.pins[i].num : i + 1;
+  const keys = new Array(n);
+  for (let i = 0; i < n; i++){
+    const p = c.pins[i];
+    if (mode === "name") keys[i] = (p.name || "").trim();
+    else if (mode === "net") keys[i] = p.nc || !p.netId ? "" : (getNet(p.netId)?.name || "");
+  }
+  const idx = Array.from({ length: n }, (_, i) => i);
+  idx.sort((a, b) => {
+    let d = 0;
+    if (mode === "name" || mode === "net"){
+      const ka = keys[a], kb = keys[b];
+      if (!ka !== !kb) return ka ? -1 : 1;                       // blank → after the named ones
+      if (ka) d = cmpStr(ka, kb);
+    }
+    return d || cmpStr(num(a), num(b)) || a - b;
+  });
+  return idx;
+};
 
 UI.inspectComponent = (c, selPin) => {
   const box = $("#inspector");
@@ -421,15 +471,32 @@ UI.inspectComponent = (c, selPin) => {
   // seconds. Only render a window of rows (centred on the selected pad); edit the rest
   // by clicking a pad on the board, which selects it and re-centres this window.
   const PIN_CAP = 300;
-  const total = c.pins.length;
+  // row order: by number (default) / name / net — display only, c.pins keeps its own
+  // order. The big-footprint window is taken over the SORTED (and filtered) list.
+  const sortMode = UI.pinSortMode();
+  let order = UI.pinOrder(c, fp, sortMode);
+  // pin search: substring over number, name and net name (the selected pin always stays listed)
+  if (!UI._pinQ || UI._pinQ.id !== c.id) UI._pinQ = { id: c.id, q: "" };
+  const pinQ = UI._pinQ.q.trim().toLowerCase();
+  if (pinQ){
+    order = order.filter(i => {
+      if (i === selPin) return true;
+      const p = c.pins[i];
+      const net = p.nc ? "" : (p.netId ? (getNet(p.netId)?.name || "") : "");
+      return String(p.num).toLowerCase().includes(pinQ) || (p.name || "").toLowerCase().includes(pinQ) || net.toLowerCase().includes(pinQ);
+    });
+  }
+  const total = order.length;
   const truncated = total > PIN_CAP;
   let lo = 0, hi = total;
   if (truncated){
-    lo = selPin >= 0 ? Math.max(0, Math.min(selPin - (PIN_CAP >> 1), total - PIN_CAP)) : 0;
+    const sp = selPin >= 0 ? order.indexOf(selPin) : -1;
+    lo = sp >= 0 ? Math.max(0, Math.min(sp - (PIN_CAP >> 1), total - PIN_CAP)) : 0;
     hi = Math.min(lo + PIN_CAP, total);
   }
   let rows = "";
-  for (let i=lo;i<hi;i++){
+  for (let k=lo;k<hi;k++){
+    const i = order[k];
     const p = c.pins[i];
     const netName = p.nc ? "" : (p.netId ? (getNet(p.netId)?.name || "") : "");
     const pl = plist && plist[i];
@@ -446,13 +513,36 @@ UI.inspectComponent = (c, selPin) => {
       <td style="width:24px;text-align:center" title="No-connect (excluded from checker)"><input type="checkbox" class="pnc" data-i="${i}" ${p.nc?"checked":""}></td>
       ${padCells}</tr>`;
   }
-  const truncNote = truncated
-    ? `<div style="color:#c8922e;font-weight:400;font-size:10px;padding:2px 0">Showing pads ${lo+1}–${hi} of ${total}. Click a pad on the board to jump to &amp; edit it (large footprints aren’t fully listed, for performance).</div>`
-    : "";
-  pinSec.innerHTML = `<div class="insp-title" style="font-size:12px">Pins (${c.pins.length})
-    <span style="color:#8b96a5;font-weight:400;font-size:10px">— net · NC = no-connect${isFree?" · pad type/size":""}</span></div>${truncNote}
+  const truncNote = (truncated
+    ? `<div style="color:#c8922e;font-weight:400;font-size:10px;padding:2px 0">Showing pads ${lo+1}–${hi} of ${total}${pinQ ? " matching" : ""}. ${pinQ ? "Narrow the search" : "Search above, or click a pad on the board"} to jump to &amp; edit one (large footprints aren’t fully listed, for performance).</div>`
+    : "") + (pinQ && !total ? `<div style="color:#8b96a5;font-weight:400;font-size:10px;padding:2px 0">No pins match “${escAttr(UI._pinQ.q.trim())}”.</div>`
+      : pinQ && !truncated ? `<div style="color:#8b96a5;font-weight:400;font-size:10px;padding:2px 0">${total} of ${c.pins.length} pins match.</div>` : "");
+  const sortOpt = (v, label) => `<option value="${v}"${sortMode===v?" selected":""}>${label}</option>`;
+  pinSec.innerHTML = `<div class="insp-title" style="font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">Pins (${c.pins.length})
+    <span style="color:#8b96a5;font-weight:400;font-size:10px">— net · NC = no-connect${isFree?" · pad type/size":""}</span>
+    <label style="margin-left:auto;display:flex;align-items:center;gap:4px;width:auto;color:#8b96a5;font-weight:400;font-size:10px" title="Order of the rows below (display only — the part itself is unchanged)">Sort
+      <select id="i-pinsort" style="font-size:10px;padding:0 2px">${sortOpt("num","Number")}${sortOpt("name","Name")}${sortOpt("net","Net")}</select></label></div>
+    <input id="i-pinq" type="search" autocomplete="off" spellcheck="false" placeholder="Search pins — number, name or net" value="${escAttr(UI._pinQ.q)}" style="width:100%;box-sizing:border-box;margin:2px 0 4px;font-size:11px" title="Filter the pin list by number, name or net name">${truncNote}
     <table class="pin-table"><tr><th>#</th><th>Name</th><th>Net</th><th>NC</th>${isFree?"<th>Pad</th><th>mm</th><th></th>":""}</tr>${rows}</table>`;
   box.appendChild(pinSec);
+  // live filter: rebuild (debounced) and put the caret back, since the inspector re-renders whole
+  const pinqEl = pinSec.querySelector("#i-pinq");
+  pinqEl.addEventListener("input", () => {
+    clearTimeout(UI._pinQTimer);
+    UI._pinQTimer = setTimeout(() => {
+      UI._pinQ = { id: c.id, q: pinqEl.value };
+      UI.refreshInspector();
+      const el = $("#i-pinq");
+      if (el){ el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch(ex){} }
+    }, 120);
+  });
+  pinqEl.addEventListener("keydown", e => {
+    if (e.key === "Escape" && pinqEl.value){ e.stopPropagation(); pinqEl.value = ""; pinqEl.dispatchEvent(new Event("input")); }
+  });
+  pinSec.querySelector("#i-pinsort").addEventListener("change", e => {
+    try { localStorage.setItem("pcbreveng.pinSort", e.target.value); } catch(ex){}
+    UI.refreshInspector();
+  });
 
   if (isFree){
     pinSec.querySelectorAll(".pshape").forEach(sel => sel.addEventListener("change", e => {
@@ -587,10 +677,10 @@ UI.inspectNetObj = (title, obj) => {
       if (obj.kind === "pth" && obj.r < State.viaR*1.5) obj.r = Math.round(State.viaR*1.8);
       UI.refreshInspector(); requestRender();
     });
-    const applyVr = (mm) => { if (!(mm > 0)) return; pushUndo("via size"); obj.r = Math.max(1, mm*State.pxPerMm/2); UI.refreshInspector(); requestRender(); };
+    const applyVr = (mm) => { if (!(mm > 0)) return; pushUndo("via size"); obj.r = Math.max(1, mm*State.pxPerMm/2); UI.adoptInspSize(obj.kind === "pth" ? null : "via", obj.r); UI.refreshInspector(); requestRender(); };
     sec.querySelector("#i-vr-mm").addEventListener("change",  e => applyVr(parseFloat(e.target.value)||0));
     sec.querySelector("#i-vr-mil").addEventListener("change", e => applyVr((parseFloat(e.target.value)||0) * MM_PER_MIL));
-    const applyVh = (mm) => { if (!(mm > 0)) return; pushUndo("via drill"); obj.hole = Math.max(0.5, mm*State.pxPerMm/2); UI.refreshInspector(); requestRender(); };
+    const applyVh = (mm) => { if (!(mm > 0)) return; pushUndo("via drill"); obj.hole = Math.max(0.5, mm*State.pxPerMm/2); UI.adoptInspSize(obj.kind === "pth" ? null : "hole", obj.hole); UI.refreshInspector(); requestRender(); };
     sec.querySelector("#i-vh-mm").addEventListener("change",  e => applyVh(parseFloat(e.target.value)||0));
     sec.querySelector("#i-vh-mil").addEventListener("change", e => applyVh((parseFloat(e.target.value)||0) * MM_PER_MIL));
   }
@@ -746,7 +836,7 @@ UI.inspectTrace = (t) => {
     applyNetRename({type:"trace", trace:t}, e.target.value);
   });
   sec.querySelector("#i-tside").addEventListener("change", e => { pushUndo(); t.side = e.target.value; UI.refreshInspector(); requestRender(); });
-  const applyW = (px) => { if (!(px > 0)) return; pushUndo("trace width"); t.width = Math.max(0.05, px); UI.refreshInspector(); requestRender(); };
+  const applyW = (px) => { if (!(px > 0)) return; pushUndo("trace width"); t.width = Math.max(0.05, px); UI.adoptInspSize("trace", t.width); UI.refreshInspector(); requestRender(); };
   sec.querySelector("#i-wmm").addEventListener("change",  e => applyW((parseFloat(e.target.value)||0) * State.pxPerMm));
   sec.querySelector("#i-wmil").addEventListener("change", e => applyW((parseFloat(e.target.value)||0) * MM_PER_MIL * State.pxPerMm));
   sec.querySelector("#i-del").addEventListener("click", deleteSelection);

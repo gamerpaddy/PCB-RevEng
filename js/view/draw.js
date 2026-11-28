@@ -320,6 +320,8 @@ function drawComponent(ctx, c, selNet, padsOnly){
   }
   ctx.restore();
 
+  if (!padsOnly && View.pinLabels) drawPinLabels(ctx, c, fp, s, compFa);
+
   // reference text (always upright, readable, never mirrored) — hugs the body's top edge
   if (!padsOnly && !View.hideLabels && View.zoom * s > 1.0){
     const sc = worldToScreen(c.x, c.y);
@@ -342,6 +344,57 @@ function drawComponent(ctx, c, selNet, padsOnly){
     }
     ctx.restore();
   }
+}
+
+/* Pin number (+ name, when the pin has one) as small upright text ON each pad, once the pad
+   is big enough on screen to hold it (Options → Display → "Pin labels"; on by default).
+   Font size is fitted to the pad, so labels appear progressively as you zoom in and never
+   spill over their pad; pads too small for readable text are skipped. Screen space, so the
+   text stays upright whatever the part's rotation / side. */
+function drawPinLabels(ctx, c, fp, s, alpha){
+  const z = View.zoom;
+  if (z * 100 < (View.pinLabelMinZoom || 300)) return;   // below the Options min zoom (status-bar %, default 300) pads are too small for text
+  const ar = c.rot * Math.PI/180, ca = Math.abs(Math.cos(ar)), sa = Math.abs(Math.sin(ar));
+  ctx.save();
+  ctx.setTransform(View.dpr,0,0,View.dpr,0,0);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.globalAlpha = Math.min(1, alpha);
+  for (let pi = 0; pi < fp.pins.length; pi++){
+    const fpin = fp.pins[pi], st = c.pins[pi];
+    if (!fpin || !st) continue;
+    // on-screen extent of the pad's bounding box (rotation swaps w/h on 90° parts)
+    const pw = fpin.w * s * z, ph = (fpin.shape === "circle" ? fpin.w : fpin.h) * s * z;
+    const aw = pw*ca + ph*sa, ah = pw*sa + ph*ca;
+    if (Math.min(aw, ah) < 7 && Math.max(aw, ah) < 12) continue;   // far too small to hold even a digit
+    const wp = pinWorldPos(c, fpin);
+    const p = worldToScreen(wp.x, wp.y);
+    if (p.x < -40 || p.y < -40 || p.x > View.width + 40 || p.y > View.height + 40) continue;
+    const num = String(st.num != null ? st.num : (fpin.num != null ? fpin.num : pi + 1));
+    const name = (st.name || "").trim();
+    // pad fill colour (same rule drawComponent uses) → black or white text for contrast
+    const padCol = st.nc ? "#5c646e" : st.netId ? netColor(st.netId) : (c.side === "back" ? "#41599c" : "#9b8338");
+    ctx.fillStyle = isDarkHex(padCol) ? "#ffffff" : "#10141a";
+    const fitLine = (txt, fs, bold) => {                 // shrink fs until txt fits the pad width
+      ctx.font = (bold ? "700 " : "600 ") + fs + "px Segoe UI, sans-serif";
+      const tw = ctx.measureText(txt).width;
+      return tw > aw * 0.94 ? fs * aw * 0.94 / tw : fs;
+    };
+    const two = name && name !== num && ah >= 17;        // room for number over name?
+    if (two){
+      const f1 = Math.min(11, ah * 0.36, fitLine(num, Math.min(11, ah * 0.36), true));
+      const f2 = Math.min(9.5, ah * 0.30, fitLine(name, Math.min(9.5, ah * 0.30), false));
+      if (f1 >= 5.5 && f2 >= 5.5){
+        ctx.font = "700 " + f1 + "px Segoe UI, sans-serif"; ctx.fillText(num, p.x, p.y - f2*0.55);
+        ctx.font = "600 " + f2 + "px Segoe UI, sans-serif"; ctx.fillText(name, p.x, p.y + f1*0.55);
+        continue;
+      }
+    }
+    const fs = Math.min(12, ah * 0.7, fitLine(num, Math.min(12, ah * 0.7), true));
+    if (fs < 5.5) continue;
+    ctx.font = "700 " + fs + "px Segoe UI, sans-serif";
+    ctx.fillText(num, p.x, p.y);
+  }
+  ctx.restore();
 }
 
 /* grab a small square crop of the rendered canvas around a click (CSS-px point)

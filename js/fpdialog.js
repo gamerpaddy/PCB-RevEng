@@ -7,7 +7,8 @@ const FPD = { catId: "dip", params: {}, editComp: null, paramCache: {}, fieldCac
    with the footprint category instead of leaking from one category into the next) */
 function fpFields(){
   return { value: $("#fp-value").value, part: $("#fp-part").value,
-           kicad: $("#fp-kicad").value, ref: $("#fp-ref").value, sym: FPD.symOverride };
+           kicad: $("#fp-kicad").value, ref: $("#fp-ref").value, sym: FPD.symOverride,
+           allowLink: !!$("#fp-allowlink")?.checked };
 }
 function fpSetFields(f){
   f = f || {};
@@ -16,6 +17,7 @@ function fpSetFields(f){
   $("#fp-kicad").value = f.kicad || "";
   $("#fp-ref").value   = f.ref   || "";
   FPD.symOverride = f.sym || "auto";
+  const al = $("#fp-allowlink"); if (al) al.checked = !!f.allowLink;
 }
 
 /* remember the last category + per-category params/fields across opens */
@@ -48,6 +50,7 @@ UI.openFootprintDialog = (editComp, forceCat) => {
     $("#fp-value").value = editComp.value;
     $("#fp-part").value = editComp.part;
     $("#fp-kicad").value = editComp.kicad;
+    $("#fp-allowlink").checked = !!editComp.allowLink;
     $("#fp-ok").textContent = "Apply to " + editComp.ref;
   } else {
     // restore the last-used category, its params and the per-category text fields
@@ -71,18 +74,161 @@ UI.openFootprintDialog = (editComp, forceCat) => {
     $("#fp-ref").value = ""; // auto-numbered, increments per placement
     $("#fp-ok").textContent = "Place (click on board)";
   }
+  wireFpSearchBox();
+  FPD.query = ""; $("#fp-search").value = "";
   buildFpCats();
   buildFpParams();
   dlg.showModal();
+  // Options → "Footprint search focus": off (default) keeps focus on the category list so the
+  // 1–9 hotkeys work; on opens with the search box focused (typing goes into it, so the digit
+  // hotkeys type instead — Esc leaves the box). Ctrl+F focuses it either way.
+  const autoFocus = UI.fpSearchAutoFocus();
+  if (!autoFocus){ $("#fp-cats button.active")?.focus(); }
+  else $("#fp-search").focus();
+  // Opened from a pointerdown (Shift-click on the board) or a key press: the browser's own
+  // default action for that same event (mousedown focus handling) lands AFTER this runs and
+  // pulls focus off the box — so re-assert once the event has finished, unless the user (or
+  // the LCSC lookup) has already put focus on another control inside the dialog.
+  const refocus = () => {
+    if (!dlg.open) return;
+    const a = document.activeElement;
+    if (!a || a === document.body || a === dlg || !dlg.contains(a))
+      (forceCat === "customfp" && $("#lcsc-id") || $("#fp-search")).focus();
+  };
+  if (autoFocus){
+    setTimeout(refocus, 0);
+    requestAnimationFrame(() => requestAnimationFrame(refocus));
+    setTimeout(refocus, 120);
+  }
   if (forceCat === "customfp") $("#lcsc-id")?.focus();   // LCSC lookup box (when enabled): ready to type a C-number
   // the preview canvas can only measure its (flex-sized) box once the dialog is
   // actually laid out — redraw now so the first open isn't squished/low-res
   drawFpPreview();
 };
 
+/* ---- search box: matches category names, select-param options (0603, SOT-323, 7.62…),
+   plus the quick-add parser's package tokens (soic16, sot-23-5, qfn32, 2x5, to220…) ---- */
+function fpSearchResults(query){
+  const toks = (query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!toks.length) return [];
+  const out = [], seen = new Set();
+  const push = (r) => {
+    const key = r.fpId + JSON.stringify(r.params);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const g = generateFootprint(r.fpId, r.params);
+    if (!g) return;
+    r.title = g.label; r.sub = getFootprintDef(r.fpId).name;
+    out.push(r);
+  };
+  // 1) the quick-add parser: first token naming a package, the rest as modifiers
+  if (typeof qaMatchFootprint === "function"){
+    for (let i = 0; i < toks.length; i++){
+      let hit = null;
+      try { hit = qaMatchFootprint(toks[i]); } catch(e){}
+      if (!hit || !getFootprintDef(hit.fpId)) continue;
+      const fp = { fpId: hit.fpId, params: { ...hit.params } };
+      toks.forEach((t, j) => { if (j !== i){ try { qaApplyModifier(fp, t); } catch(e){} } });
+      push({ fpId: fp.fpId, params: fp.params });
+      break;
+    }
+  }
+  // 2) category names + their select options; bare numbers / "16pin" set the pin count
+  for (const def of Footprints.catalog){
+    const hay = (def.name + " " + def.id).toLowerCase();
+    const params = {};
+    let hits = 0, ok = true;
+    for (const t of toks){
+      if (hay.includes(t)){ hits++; continue; }
+      const pm = /^(\d+)(?:p|pin|pins|way|ways)?$/.exec(t);
+      const pinsPrm = def.params.find(p => p.key === "pins");
+      if (pm && pinsPrm){ params.pins = pinsPrm.type === "select" ? pm[1] : +pm[1]; continue; }
+      let found = false;
+      for (const prm of def.params){
+        if (prm.type !== "select") continue;
+        const opt = prm.options.find(o => String(o).toLowerCase() === t) || prm.options.find(o => String(o).toLowerCase().includes(t));
+        if (opt !== undefined){ params[prm.key] = opt; found = true; hits++; break; }
+      }
+      if (!found){ ok = false; break; }
+    }
+    if (ok && hits) push({ fpId: def.id, params });
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+function fpApplySearchResult(r){
+  FPD.paramCache[FPD.catId] = { ...FPD.params };
+  if (!FPD.editComp) FPD.fieldCache[FPD.catId] = fpFields();
+  const switching = r.fpId !== FPD.catId;
+  FPD.catId = r.fpId;
+  FPD.params = { ...(FPD.paramCache[r.fpId] || {}), ...r.params };
+  if (switching && !FPD.editComp) fpSetFields(FPD.fieldCache[r.fpId]);
+  $("#fp-search").value = ""; FPD.query = "";
+  buildFpCats(); buildFpParams();
+}
+
+function buildFpSearchResults(box){
+  const res = fpSearchResults(FPD.query);
+  FPD.results = res;
+  if (!res.length){
+    const d = document.createElement("div");
+    d.className = "panel-hint"; d.textContent = "No footprint matches “" + FPD.query + "”";
+    box.appendChild(d);
+    return;
+  }
+  res.forEach((r, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.classList.toggle("active", i === 0);
+    b.innerHTML = `<span>${escAttr(r.title)}</span><br><span style="font-size:10px;opacity:.7">${escAttr(r.sub)}</span>`;
+    b.addEventListener("click", () => fpApplySearchResult(r));
+    box.appendChild(b);
+  });
+}
+
+function wireFpSearchBox(){
+  const inp = $("#fp-search");
+  if (!inp || inp._wired) return;
+  inp._wired = true;
+  inp.addEventListener("input", () => { FPD.query = inp.value; buildFpCats(); });
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter"){
+      e.preventDefault(); e.stopPropagation();           // don't let Enter "Place" the part from here
+      const r = FPD.results && FPD.results[0];
+      if (FPD.query && r) fpApplySearchResult(r);
+    } else if (e.key === "Escape"){
+      // first Esc just leaves the box (focus → category list, text stays); a second Esc then closes the dialog
+      e.preventDefault(); e.stopPropagation();
+      ($("#fp-cats button.active") || $("#fp-cats button") || $("#fp-dialog")).focus();
+    }
+  });
+  // document-level + capture so it wins over the browser's find bar and any other handler,
+  // whatever has focus; matches the physical F key (works with Caps Lock / other layouts)
+  document.addEventListener("keydown", e => {
+    if (!$("#fp-dialog").open) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === "KeyF" || (e.key || "").toLowerCase() === "f")){
+      e.preventDefault(); e.stopPropagation();
+      inp.focus(); inp.select();
+    }
+  }, true);
+}
+
 function buildFpCats(){
   const box = $("#fp-cats");
-  box.innerHTML = "";
+  box.innerHTML = "";   // (destroys the focused button → focus would fall to <body> and the dialog would stop getting keys)
+  if (FPD.query && FPD.query.trim()) buildFpSearchResults(box); else buildFpCatButtons(box);
+  // put keyboard focus back on the list after a rebuild so the 1–9 hotkeys keep working
+  // (never steal it from the search box / another field the user is typing in)
+  const dlg = $("#fp-dialog");
+  if (dlg && dlg.open){
+    const a = document.activeElement;
+    if (!a || a === document.body || a === dlg || (a !== $("#fp-search") && !dlg.contains(a)))
+      (box.querySelector("button.active") || box.querySelector("button"))?.focus({ preventScroll: true });
+  }
+}
+
+function buildFpCatButtons(box){
   Footprints.catalog.forEach((def, i) => {
     const b = document.createElement("button");
     // quick-select keys: 1–9 first nine, Shift+1–9 next nine, Ctrl+1–9 the rest
@@ -98,7 +244,11 @@ function buildFpCats(){
 
 /* pick a footprint category by id (shared by click + number-key shortcuts) */
 function selectFpCat(id){
-  if (!getFootprintDef(id) || id === FPD.catId) return;
+  if (!getFootprintDef(id)) return;
+  if (id === FPD.catId){                               // same category: just end an active search
+    if (FPD.query){ FPD.query = ""; $("#fp-search").value = ""; buildFpCats(); }
+    return;
+  }
   // remember the params AND text fields (value/part/kicad/ref/symbol) of the category
   // we're leaving, restore those of the one we enter — every setting is per category
   FPD.paramCache[FPD.catId] = {...FPD.params};
@@ -106,6 +256,7 @@ function selectFpCat(id){
   FPD.catId = id;
   FPD.params = FPD.paramCache[id] ? {...FPD.paramCache[id]} : {};
   if (!FPD.editComp) fpSetFields(FPD.fieldCache[id]);
+  FPD.query = ""; { const sb = $("#fp-search"); if (sb) sb.value = ""; }   // a hotkey / click on a category ends any search
   buildFpCats(); buildFpParams();
 }
 
@@ -138,6 +289,8 @@ function buildFpParams(){
   const def = getFootprintDef(FPD.catId);
   const box = $("#fp-params");
   box.innerHTML = "";
+  // custom parts can be flagged as connectors so the Page Linker is offered despite a U/R/C… ref
+  $("#fp-link-row").style.display = FPD.catId === "customfp" ? "flex" : "none";
   const read = (prm, inp) => prm.type === "bool" ? inp.checked
                            : prm.type === "int" ? (parseInt(inp.value,10)||prm.def)
                            : inp.value;
@@ -431,6 +584,7 @@ UI.confirmFootprint = () => {
     part: $("#fp-part").value.trim(),
     kicad: $("#fp-kicad").value.trim() || fp.kicad,
     symOverride: symOv,
+    allowLink: FPD.catId === "customfp" && $("#fp-allowlink").checked,
   };
   if (!FPD.editComp) fpSaveLast(); // remember category/params/value for next time
   $("#fp-dialog").close();
@@ -441,6 +595,7 @@ UI.confirmFootprint = () => {
     c.fpId = vals.fpId; c.fpParams = vals.fpParams; c._fp = null;
     c.value = vals.value; c.part = vals.part; c.kicad = vals.kicad;
     c.symOverride = vals.symOverride;
+    if (vals.allowLink) c.allowLink = true; else if (vals.fpId === "customfp") delete c.allowLink;
     // rebuild pin states, keep nets + no-connect flags by pin number where possible
     const old = c.pins;
     const nfp = compFootprint(c);
