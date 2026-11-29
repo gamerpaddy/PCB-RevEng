@@ -624,7 +624,18 @@ function schGeometry(){
     }
     const bw = w + 2 * Math.max(leftExt, rightExt);   // symmetric envelope (de-overlap tests centred boxes)
     const bh = h + 2 * 2.54;                           // ref/value text above and below the box
-    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, isBox: !sym && !isConn, isConn });
+    // true drawn extent (body primitives + pin tips) — the ref/value text hugs this rather
+    // than the looser grid cell h, so slim parts (R, D, L…) keep their labels close
+    let th = 0, tw = 0;
+    const num = /\((?:xy|start|end|mid|center|at)\s+(-?[\d.]+)\s+(-?[\d.]+)/g;
+    for (const s of body){
+      let m; num.lastIndex = 0;
+      while ((m = num.exec(s))){ tw = Math.max(tw, Math.abs(+m[1])); th = Math.max(th, Math.abs(+m[2])); }
+    }
+    for (const pg of pins){ if (pg){ tw = Math.max(tw, Math.abs(pg.x)); th = Math.max(th, Math.abs(pg.y)); } }
+    if (!th) th = h/2;
+    if (!tw) tw = w/2;
+    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, th, tw, isBox: !sym && !isConn, isConn });
   }
   return geo;
 }
@@ -685,10 +696,29 @@ function schArrangePCB(geo){
   if (!comps.length) return pos;
   let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
   for (const c of comps){ minX=Math.min(minX,c.x); maxX=Math.max(maxX,c.x); minY=Math.min(minY,c.y); maxY=Math.max(maxY,c.y); }
-  const spanX = Math.max(maxX-minX,1), spanY = Math.max(maxY-minY,1);
-  const target = Math.max(200, 40*Math.sqrt(comps.length));   // sheet region grows with part count
-  const scale = target / Math.max(spanX, spanY);
-  for (const c of comps) pos.set(c.id, { x: 30 + (c.x-minX)*scale, y: 30 + (c.y-minY)*scale });
+  // board positions in real mm (c.x/c.y are world px). Schematic symbols are far bigger than
+  // their footprints, so the board layout is magnified only as much as needed for the parts
+  // to sit clear of each other (typical nearest-neighbour gap ≈ typical symbol size) —
+  // the old fixed ~200 mm span spread small boards absurdly far apart.
+  const ppm = State.pxPerMm > 0 ? State.pxPerMm : 10;
+  const P = comps.map(c => ({ x: (c.x-minX)/ppm, y: (c.y-minY)/ppm }));
+  const nn = [];
+  for (let i=0;i<P.length;i++){
+    let best = Infinity;
+    for (let j=0;j<P.length;j++){
+      if (i === j) continue;
+      const d = Math.hypot(P[i].x-P[j].x, P[i].y-P[j].y);
+      if (d > 0.05 && d < best) best = d;          // ignore stacked front/back duplicates
+    }
+    if (best < Infinity) nn.push(best);
+  }
+  const med = (a) => { a = a.slice().sort((x,y)=>x-y); return a[a.length >> 1]; };
+  let scale = 1;
+  if (nn.length){
+    const sym = med(comps.map(c => { const g = geo.get(c.id); return Math.sqrt(g.bw * g.bh) * 0.8; }));
+    scale = Math.max(1, Math.min(40, sym / med(nn)));
+  }
+  comps.forEach((c,i) => pos.set(c.id, { x: 30 + P[i].x*scale, y: 30 + P[i].y*scale }));
   schDeOverlap(pos, geo);
   return pos;
 }
@@ -892,6 +922,18 @@ function exportKiCadSch(mode){
       if (nid && w.a && w.b && (stat.get(nid) || {}).complete) wiredNets.add(nid);
     }
   }
+  // Power nets (GND, +5V, -9V…) export as real KiCad power symbols instead of global
+  // labels: GND = downward triangle, positive = open arrow, negative = filled triangle.
+  // One lib symbol per net name; the symbol sits on the pin tip pointing away from the part.
+  const isPwr = (net) => typeof schIsPowerNet === "function" && schIsPowerNet(net);
+  const pwrKind = (net) => (typeof schIsGroundNet === "function" && schIsGroundNet(net)) ? "gnd"
+                         : /^\s*[-−]/.test(net.name) ? "neg" : "pos";
+  const pwrSyms = new Map();   // net name -> kind
+  for (const c of State.components) for (const p2 of c.pins){
+    if (!p2.netId || wiredNets.has(p2.netId)) continue;
+    const net = getNet(p2.netId);
+    if (net && isPwr(net) && !pwrSyms.has(net.name)) pwrSyms.set(net.name, pwrKind(net));
+  }
   L.push('(kicad_sch (version 20211123) (generator "pcb-reveng")');
   L.push('  (uuid ' + _uuid() + ')');
   L.push('  (paper "A2")');
@@ -903,11 +945,11 @@ function exportKiCadSch(mode){
     // include the component id so duplicate refdes (common in imported boards) don't
     // collide on one shared symbol definition — each part gets its own lib symbol
     const sym = "REV_" + c.ref + "_" + c.id;
-    const { w, h, pins, body, hideNums, hideNames } = g;
+    const { w, h, pins, body, hideNums, hideNames, th } = g;
     const hdr = (hideNums ? ' (pin_numbers (hide yes))' : '') + (hideNames ? ' (pin_names (hide yes))' : '');
     L.push('    (symbol "reveng:' + sym + '"' + hdr + ' (in_bom yes) (on_board yes)');
-    L.push('      (property "Reference" "' + _schEsc(refLetter) + '" (at 0 ' + F(h/2+1.27) + ' 0) (effects (font (size 1.27 1.27))))');
-    L.push('      (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at 0 ' + F(-h/2-1.27) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('      (property "Reference" "' + _schEsc(refLetter) + '" (at 0 ' + F(th+1.27) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('      (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at 0 ' + F(-th-1.27) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('      (symbol "' + sym + '_0_1"');
     for (const gg of body) L.push('        ' + gg);
     L.push('      )');
@@ -922,7 +964,33 @@ function exportKiCadSch(mode){
     L.push('      )');
     L.push('    )');
   }
+  for (const [name, kind] of pwrSyms){
+    const nm = _schEsc(name);
+    const stroke = '(stroke (width 0) (type default))';
+    let gfx;
+    if (kind === "pos")
+      gfx = ['(polyline (pts (xy 0 0) (xy 0 2.54)) ' + stroke + ' (fill (type none)))',
+             '(polyline (pts (xy -0.762 1.27) (xy 0 2.54) (xy 0.762 1.27)) ' + stroke + ' (fill (type none)))'];
+    else if (kind === "neg")
+      gfx = ['(polyline (pts (xy 0 0) (xy 0 -1.27) (xy 0.762 -1.27) (xy 0 -2.54) (xy -0.762 -1.27) (xy 0 -1.27)) ' + stroke + ' (fill (type outline)))'];
+    else
+      gfx = ['(polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27)) ' + stroke + ' (fill (type none)))'];
+    const up = kind === "pos";
+    L.push('    (symbol "power:' + nm + '" (power) (pin_names (offset 0) (hide yes)) (in_bom no) (on_board yes)');
+    L.push('      (property "Reference" "#PWR" (at 0 ' + (up ? '-3.81' : '3.81') + ' 0) (effects (font (size 1.27 1.27)) hide))');
+    L.push('      (property "Value" "' + nm + '" (at 0 ' + (up ? '3.81' : '-3.81') + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('      (symbol "' + nm + '_0_1"');
+    for (const gg of gfx) L.push('        ' + gg);
+    L.push('      )');
+    L.push('      (symbol "' + nm + '_1_1"');
+    L.push('        (pin power_in line (at 0 0 ' + (up ? 90 : 270) + ') (length 0) hide');
+    L.push('          (name "' + nm + '" (effects (font (size 1.27 1.27))))');
+    L.push('          (number "1" (effects (font (size 1.27 1.27)))))');
+    L.push('      )');
+    L.push('    )');
+  }
   L.push('  )');
+  let pwrN = 0;
   // instances + global labels, placed by the chosen arrangement
   for (const c of State.components){
     const g = geo.get(c.id);
@@ -934,11 +1002,12 @@ function exportKiCadSch(mode){
     let fh = !!c.schFlipH, fv = !!c.schFlipV;
     if (fh && fv){ rot = (rot + 180) % 360; fh = fv = false; }
     const mirror = fh ? " (mirror y)" : fv ? " (mirror x)" : "";
+    const tHalf = (rot % 180 === 90) ? g.tw : g.th;   // drawn half-height on the sheet after rotation
     const sym = "REV_" + c.ref + "_" + c.id;
     L.push('  (symbol (lib_id "reveng:' + sym + '") (at ' + F(X) + ' ' + F(Y) + ' ' + rot + ')' + mirror + ' (unit 1) (in_bom yes) (on_board yes)');
     L.push('    (uuid ' + _uuid() + ')');
-    L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(X) + ' ' + F(Y-g.h/2-2.54) + ' 0) (effects (font (size 1.27 1.27))))');
-    L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(X) + ' ' + F(Y+g.h/2+2.54) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(X) + ' ' + F(Y-tHalf-1.27) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(X) + ' ' + F(Y+tHalf+1.27) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('    (property "Footprint" "' + _schEsc(c.kicad || "") + '" (at ' + F(X) + ' ' + F(Y) + ' 0) (effects (font (size 1.27 1.27)) hide))');
     for (const p2 of c.pins) L.push('    (pin "' + _schEsc(p2.num) + '" (uuid ' + _uuid() + '))');
     L.push('  )');
@@ -957,6 +1026,23 @@ function exportKiCadSch(mode){
       const px = X + rp.x;
       const py = Y - rp.y; // schematic y axis points down
       const labAngle = (eff + 180) % 360;              // label points away from the body
+      if (isPwr(net)){
+        // power symbol on the pin tip, pointing away from the part (lib shapes point down / up)
+        const kind = pwrKind(net);
+        const prot = (((labAngle - (kind === "pos" ? 90 : 270)) % 360) + 360) % 360;
+        const ox = Math.cos(labAngle * Math.PI/180), oy = -Math.sin(labAngle * Math.PI/180);
+        const horiz = labAngle === 0 || labAngle === 180;
+        const tx = px + ox * (2.54 + (horiz ? 0.9 : 0)), ty = py + oy * (2.54 + (horiz ? 0 : 1.27));
+        const just = labAngle === 180 ? ' (justify right)' : labAngle === 0 ? ' (justify left)' : '';
+        pwrN++;
+        L.push('  (symbol (lib_id "power:' + _schEsc(net.name) + '") (at ' + F(px) + ' ' + F(py) + ' ' + prot + ') (unit 1) (in_bom no) (on_board yes)');
+        L.push('    (uuid ' + _uuid() + ')');
+        L.push('    (property "Reference" "#PWR' + String(pwrN).padStart(2, "0") + '" (at ' + F(px) + ' ' + F(py) + ' 0) (effects (font (size 1.27 1.27)) hide))');
+        L.push('    (property "Value" "' + _schEsc(net.name) + '" (at ' + F(tx) + ' ' + F(ty) + ' 0) (effects (font (size 1.27 1.27))' + just + '))');
+        L.push('    (pin "1" (uuid ' + _uuid() + '))');
+        L.push('  )');
+        continue;
+      }
       const justRight = labAngle === 180 || labAngle === 270;
       L.push('  (global_label "' + _schEsc(net.name) + '" (shape passive) (at ' + F(px) + ' ' + F(py) + ' ' + labAngle + ') (fields_autoplaced)');
     L.push('    (effects (font (size 1.27 1.27)) (justify ' + (justRight?"right":"left") + '))');

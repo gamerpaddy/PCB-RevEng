@@ -183,8 +183,19 @@ function drawDiodeSymbol(ctx, fp, s, opts){
 /* polarity "+" mark placed by the pin-1 (red marker) pad, nudged toward the body centre */
 function drawPolaritySymbol(ctx, fp, s, opts){
   const p1 = fp.pins[0]; if (!p1) return;
-  const cx = p1.xmm * 0.7, cy = p1.ymm * 0.7;          // between pin 1 and centre
   const r = Math.min(fp.body.w, fp.body.h) * 0.09 + 0.18;
+  // sit just CLEAR of the pad (it used to land on small radial-cap pads, colliding with the
+  // pin number): toward the body centre when there is room before the centre, else out the
+  // far side of the pad
+  let dx = -p1.xmm, dy = -p1.ymm;
+  const dl = Math.hypot(dx, dy);
+  if (dl < 1e-6){ dx = 1; dy = 0; } else { dx /= dl; dy /= dl; }
+  const hw = (p1.w || 0) / 2, hh = (p1.shape === "circle" ? p1.w : p1.h) / 2 || 0;
+  const padHalf = Math.abs(dx) * hw + Math.abs(dy) * hh;  // pad extent along that direction
+  const clear = padHalf + 0.1 + r;
+  const inside = dl - padHalf >= 2 * r + 0.3;
+  const k = inside ? clear : -clear;
+  const cx = p1.xmm + dx * k, cy = p1.ymm + dy * k;
   ctx.strokeStyle = (opts.symbol || "#ff8a4d");
   ctx.lineWidth = Math.max(1.4/(opts.zoom||1), 1.1);
   ctx.beginPath();
