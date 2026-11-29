@@ -223,7 +223,7 @@ function viaDown(w, e){
   anchorTracesUnderVia(via);   // placed on a trace mid-segment → split it so the trace adheres
   // remember the net for stitching more vias — except with Ctrl held, which never touches it
   if (netId && !pth && !noNet) Tools.lastViaNet = getNet(netId)?.name || Tools.lastViaNet;
-  UI.select({type:"via", via});
+  UI.select(null);   // don't select the new via: that would highlight its whole net like a clicked trace
   pruneNets();
   requestRender();
 }
