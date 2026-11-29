@@ -192,9 +192,12 @@ function viaDown(w, e){
     }
   }
   pushUndo(pth ? "place PTH" : "place via");
-  // Shift disables snapping (free placement) — but the via still inherits a net (from a
-  // nearby trace / the picked lastViaNet). Use the V-key picker to clear/re-pick the net.
-  const snap = e.shiftKey ? null : snapToConductor(w.x, w.y, "any");
+  // Shift = ONLY disables snapping (free placement) — the via still inherits a net (from
+  // copper under it / the picked lastViaNet). Ctrl = no snapping AND no remembered net:
+  // the via is unnetted unless it lands on copper, whose net it takes (without
+  // overwriting the remembered net — that only happens without Ctrl).
+  const noNet = !!(e.ctrlKey || e.metaKey) && !pth;
+  const snap = (e.shiftKey || noNet) ? null : snapToConductor(w.x, w.y, "any");
   let netId = snap ? snap.netId : null;
   if (!netId){
     // sitting on a pad / via / trace (matters most when Shift skipped the snap) → inherit its net
@@ -205,7 +208,7 @@ function viaDown(w, e){
   }
   // reuse the picked / last via net for stitching multiple vias — unless PTH.
   // (Use the V-key picker to clear or re-pick this net — see viaNetPick.)
-  if (!netId && !pth && Tools.lastViaNet){
+  if (!netId && !pth && !noNet && Tools.lastViaNet){
     const t = findNetByName(Tools.lastViaNet) || findNetByName(Tools.lastViaNet.toUpperCase()) || createNet(Tools.lastViaNet);
     netId = t.id;
   }
@@ -217,7 +220,8 @@ function viaDown(w, e){
   };
   State.vias.push(via);
   anchorTracesUnderVia(via);   // placed on a trace mid-segment → split it so the trace adheres
-  if (netId && !pth) Tools.lastViaNet = getNet(netId)?.name || Tools.lastViaNet; // remember
+  // remember the net for stitching more vias — except with Ctrl held, which never touches it
+  if (netId && !pth && !noNet) Tools.lastViaNet = getNet(netId)?.name || Tools.lastViaNet;
   UI.select({type:"via", via});
   pruneNets();
   requestRender();
