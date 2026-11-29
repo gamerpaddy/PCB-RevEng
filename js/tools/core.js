@@ -199,7 +199,7 @@ function onPointerMove(e){
   if (Tools.name === "trace"){
     Tools.snap = e.shiftKey ? null : snapToConductor(w.x, w.y, Tools.tracePts ? Tools.traceSide : UI.copperSide(), true, State.traceW);
   } else if (Tools.name === "via"){
-    Tools.snap = (e.shiftKey || e.ctrlKey || e.metaKey) ? null : snapToConductor(w.x, w.y, "any");   // Shift/Ctrl = no snap (Ctrl also places an unnetted via)
+    Tools.snap = e.shiftKey ? null : snapToConductor(w.x, w.y, "any");   // Shift = free placement, no snap
   } else Tools.snap = null;
 
   // hover net / note highlight in select mode
@@ -595,7 +595,7 @@ function edgeScrollTick(){
   const shift = Tools._lastEvt && Tools._lastEvt.shiftKey;
   if (Tools.drag) handleDrag(pt, w, Tools._lastEvt);   // ghost needs only the updated cursor
   else if (Tools.name === "trace") Tools.snap = shift ? null : snapToConductor(w.x, w.y, Tools.tracePts ? Tools.traceSide : UI.copperSide(), true, State.traceW);
-  else if (Tools.name === "via")   Tools.snap = (shift || (Tools._lastEvt && (Tools._lastEvt.ctrlKey || Tools._lastEvt.metaKey))) ? null : snapToConductor(w.x, w.y, "any");
+  else if (Tools.name === "via")   Tools.snap = shift ? null : snapToConductor(w.x, w.y, "any");
   UI.setStatusPos(w);
   requestRender();
   Tools._edgeRAF = requestAnimationFrame(edgeScrollTick);

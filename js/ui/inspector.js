@@ -609,7 +609,7 @@ UI.inspectViaTool = () => {
     ${inspRow("Net", `<span style="display:flex;gap:4px;flex:1;min-width:0"><input id="i-dvnet" class="net-ac" value="${escAttr(Tools.lastViaNet || "")}" placeholder="(inherit / none)" style="flex:1;min-width:0"><button id="i-dvnetgen" title="Generate a new unique net name">⊕</button></span>`)}
     ${inspRow("Size Ø", UI.viaSizeInputs(State.viaR, "i-dvr-"))}
     ${inspRow("Drill Ø", UI.viaSizeInputs(State.viaHole, "i-dvh-"))}
-    <div class="panel-hint">Net is assigned to new vias (unless one snaps onto a conductor). Alt-click = PTH · Shift-click = place without snapping · Ctrl-click = free (no net). Values are retained.</div>`;
+    <div class="panel-hint">Net is assigned to new vias (unless one snaps onto a conductor). Alt-click = PTH · Shift-click = place without snapping · Ctrl-click = don't use the remembered net. Values are retained.</div>`;
   box.appendChild(sec);
   const applyNet = (name) => { Tools.lastViaNet = name.trim() || null; };
   const netEl = sec.querySelector("#i-dvnet");

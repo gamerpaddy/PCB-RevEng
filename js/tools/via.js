@@ -193,11 +193,12 @@ function viaDown(w, e){
   }
   pushUndo(pth ? "place PTH" : "place via");
   // Shift = ONLY disables snapping (free placement) — the via still inherits a net (from
-  // copper under it / the picked lastViaNet). Ctrl = no snapping AND no remembered net:
-  // the via is unnetted unless it lands on copper, whose net it takes (without
-  // overwriting the remembered net — that only happens without Ctrl).
+  // copper under it / the picked lastViaNet). Ctrl = no remembered net: the via is
+  // unnetted unless it lands on copper, whose net it takes (without overwriting the
+  // remembered net — that only happens without Ctrl). Ctrl does NOT affect snapping;
+  // Ctrl+Shift combines both.
   const noNet = !!(e.ctrlKey || e.metaKey) && !pth;
-  const snap = (e.shiftKey || noNet) ? null : snapToConductor(w.x, w.y, "any");
+  const snap = e.shiftKey ? null : snapToConductor(w.x, w.y, "any");
   let netId = snap ? snap.netId : null;
   if (!netId){
     // sitting on a pad / via / trace (matters most when Shift skipped the snap) → inherit its net
