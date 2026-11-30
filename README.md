@@ -9,7 +9,9 @@ No building needed, no CDN, no server-side code. All local in your browser.
 
 ## Screenshots
 
-![Whole GUI overview](images/whole-gui-overview.jpg)
+<img width="1395" height="884" alt="firefox_Y0DzZSV5TD" src="https://github.com/user-attachments/assets/736af8c8-6c51-42c1-9f27-7dab81b1b7d5" /><img width="1395" height="881" alt="explorer_fNPKyWTlEj" src="https://github.com/user-attachments/assets/6d7c0738-7ff6-4e43-b938-0b9a53c8c6be" />
+
+
 
 
 
@@ -37,6 +39,7 @@ Disabling javascript will stop this software from working completely.
 6. **Edit Schematic** The schematic can be found under the Schematic tab or by pressing F2, arrange the blocks and connect them. Unconnected wires will auto-generate a Net label for Kicad export.
 7. **Export** to your favourite EDA as long as it supports the file formats implemented, more to come.
 
+<img width="1386" height="889" alt="explorer_jNP3z7rzYP" src="https://github.com/user-attachments/assets/7d973c74-52e4-4b1d-af42-f2bc29969553" />
 
 ## AI features ##
 Yes.. no new software without AI nowadays. But its disabled by default and you dont need to use it, its not being forced on you!
