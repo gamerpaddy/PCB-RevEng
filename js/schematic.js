@@ -934,6 +934,18 @@ function schDrawNetLabels(ctx, comps, geo){
     const X = schX2S(p.x + lab.dx), Y = schY2S(p.y + lab.dy);
     const wpx = ctx.measureText(text).width;
     const sel = lab === Sch.selLabel;
+    // leader line from the pin to the label plate (nearest point of the plate) when the text
+    // has been moved away, so it's always clear which pin the label belongs to
+    {
+      const px = schX2S(p.x), py = schY2S(p.y);
+      const rx0 = X - 3, ry0 = Y - fpx + 1, rx1 = X + wpx + 3, ry1 = Y + 6;
+      const qx = Math.max(rx0, Math.min(rx1, px)), qy = Math.max(ry0, Math.min(ry1, py));
+      if (Math.hypot(qx - px, qy - py) > 4){
+        ctx.strokeStyle = sel ? "#4da3ff" : "rgba(143,208,255,0.75)";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(qx, qy); ctx.stroke();
+      }
+    }
     // leader dot on the pin + label text with a subtle plate
     ctx.fillStyle = sel ? "#4da3ff" : "#8fd0ff";
     ctx.beginPath(); ctx.arc(schX2S(p.x), schY2S(p.y), 2, 0, Math.PI*2); ctx.fill();
