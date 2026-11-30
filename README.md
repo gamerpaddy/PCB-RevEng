@@ -68,11 +68,10 @@ Import allows you to open Boardview .brd and .cad files directly for troubleshoo
 
 
 <img width="1126" height="771" alt="firefox_7J42z4hYx8" src="https://github.com/user-attachments/assets/df5ca5c1-3e36-4308-9b16-3523cea9397f" />
-<img width="325" height="250" alt="claude_HoQ5RjeWJb" src="https://github.com/user-attachments/assets/f04503d1-2443-460e-9c4d-2aa01a4e142c" />
 <img width="1906" height="1277" alt="firefox_oWt9LO7s4P" src="https://github.com/user-attachments/assets/ad96aaaf-efe0-439c-b3c6-83f26679bc34" />
-<img width="713" height="686" alt="firefox_xeYeZYlMq8" src="https://github.com/user-attachments/assets/4b83a3a1-7eac-4828-a9da-56b1b1b5b0af" />
 
-![Component / footprint picker](images/component-picker.png)
+<img width="1035" height="834" alt="grafik" src="https://github.com/user-attachments/assets/8480c82d-eeae-4b9e-81f7-ad24195cdcf8" />
+
 
 ![Trace routing close-up](images/traces-closeup.jpg)
 
