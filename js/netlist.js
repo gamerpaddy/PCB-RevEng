@@ -913,6 +913,7 @@ function exportKiCadSch(mode){
   const F = (n)=>n.toFixed(2);
   const geo = schGeometry();
   const pos = schArrange(mode || "type", geo);
+  if (typeof schHealAnchoredWires === "function") schHealAnchoredWires();   // wires follow pins that moved
   // Manual arrangement: hand-drawn schematic wires (State.schWires) are exported as real
   // KiCad wires, and nets they FULLY connect skip their global labels (the copper is
   // carried by the wires, exactly as drawn). Partially-wired nets keep every label so
@@ -935,6 +936,7 @@ function exportKiCadSch(mode){
   const isPwr = (net) => typeof schIsPowerNet === "function" && schIsPowerNet(net);
   const pwrKind = (net) => (typeof schIsGroundNet === "function" && schIsGroundNet(net)) ? "gnd"
                          : /^\s*[-−]/.test(net.name) ? "neg" : "pos";
+  const singlePin = typeof schSinglePinNets === "function" ? schSinglePinNets() : new Set();
   const pwrSyms = new Map();   // net name -> kind
   for (const c of State.components) for (const p2 of c.pins){
     if (!p2.netId || wiredNets.has(p2.netId)) continue;
@@ -1031,6 +1033,7 @@ function exportKiCadSch(mode){
       if (wiredNets.has(p2.netId)) continue;   // net fully drawn as wires — no label needed
       const net = getNet(p2.netId);
       if (!net) continue;
+      if (singlePin.has(p2.netId) && !isPwr(net)) continue;   // a label on a one-pin net names nothing
       const pg = g.pins[i] || { x: -g.w/2-2.54, y: 0, angle: 0 };
       const rp = schRot2d(pg.x * (fh?-1:1), pg.y * (fv?-1:1), rot);  // pin offset follows flips + rotation
       let effA = pg.angle || 0;
@@ -1068,6 +1071,7 @@ function exportKiCadSch(mode){
   // T-junction branch — sitting on another same-net wire. Only truly dangling mid-air
   // drafts skip. (Previously any wire with a null anchor was dropped, silently losing the
   // branch connection while its pin's label was suppressed as "already wired".)
+  const kiWires = [];                                 // wires actually written (junction source)
   if (exportWires) for (const w of State.schWires){
     const pts = w.points;
     if (!pts || pts.length < 2) continue;
@@ -1076,6 +1080,7 @@ function exportKiCadSch(mode){
     const aOn = !!w.a || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[0], w, sameNet));
     const bOn = !!w.b || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[pts.length-1], w, sameNet));
     if (!aOn || !bOn) continue;                       // truly dangling draft — don't export
+    kiWires.push(w);
     for (let i=0; i+1 < pts.length; i++){
       const a = pts[i], b = pts[i+1];
       if (Math.abs(a.x-b.x) < 0.001 && Math.abs(a.y-b.y) < 0.001) continue;
@@ -1083,6 +1088,10 @@ function exportKiCadSch(mode){
       L.push('    (stroke (width 0) (type default)) (uuid ' + _uuid() + '))');
     }
   }
+  // junction dots where 3+ wire conductors meet — KiCad only draws one for an explicit (junction)
+  if (typeof schJunctionPoints === "function")
+    for (const j of schJunctionPoints(kiWires))
+      L.push('  (junction (at ' + F(j.x) + ' ' + F(j.y) + ') (diameter 0) (color 0 0 0 0) (uuid ' + _uuid() + '))');
   L.push(')');
   return L.join("\n");
 }
@@ -1127,6 +1136,8 @@ function netlistFor(format, arrange){
     case "sch":  return { text: exportKiCadSch(arrange), ext: "kicad_sch", mime: "text/plain", base: "schematic" };
     case "eagle":return { text: exportEagleBRD(),  ext: "brd",       mime: "application/xml",  base: "board" };
     case "easyeda":return { text: exportEasyEDAPCB(), ext: "json",   mime: "application/json", base: "PCB_board" };
+    case "easyedasch":return { text: exportEasyEDASch(arrange), ext: "json", mime: "application/json", base: "SCH_schematic" };
+    case "easyepro":return { text: exportEasyEDAProFiles(arrange).find(f => f.name.endsWith(".epru")).text, ext: "epro2", mime: "application/zip", base: "Schematic", multi: true };
     case "gerber":return { text: gerberPreviewText(), ext: "zip",     mime: "application/zip",  base: gerberBaseName(), multi: true };
     default:     return { text: exportKiCad(),    ext: "net",       mime: "text/plain",      base: "netlist" };
   }

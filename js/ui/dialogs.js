@@ -12,11 +12,11 @@ UI.openExport = () => {
   const arrangeRow = $("#export-arrange-row");
   const update = () => {
     const fmt = $("#export-format").value;
-    const isSch = fmt === "sch";
+    const isSch = fmt === "sch" || fmt === "easyedasch" || fmt === "easyepro";
     const arrange = $("#export-arrange").value;
     arrangeRow.style.display = isSch ? "" : "none";
     // KiCad's format has no pages — offer a per-page zip when the project has several
-    $("#export-allpages").style.display = (isSch && State.boards.length > 1) ? "" : "none";
+    $("#export-allpages").style.display = (fmt === "sch" && State.boards.length > 1) ? "" : "none";
     $("#export-preview").value = netlistFor(fmt, arrange).text;
     // the schematic export gets a visual arrangement preview
     if (isSch){ svg.style.display = ""; svg.innerHTML = schPreviewSVG(arrange); }

@@ -207,6 +207,17 @@ function schIsPowerNet(net){
 }
 function schIsGroundNet(net){ return !!net && /gnd|vss|vee/i.test(net.name); }
 
+/* nets that touch exactly ONE pin (across every PCB page) — a label on those names nothing
+   it connects to, so the editor and the exports leave them unlabelled */
+function schSinglePinNets(){
+  const cnt = new Map();
+  const comps = typeof allOf === "function" ? allOf("components") : State.components;
+  for (const c of comps) for (const p of c.pins) if (p.netId && !p.nc) cnt.set(p.netId, (cnt.get(p.netId) || 0) + 1);
+  const out = new Set();
+  for (const [id, n] of cnt) if (n === 1) out.add(id);
+  return out;
+}
+
 /* another wire of the same net whose copper the point sits on (mm), or null —
    the geometric test behind wire→wire junctions (T intersections) */
 function schWireOnPoint(p, except, wires){
@@ -630,6 +641,15 @@ Sch.render = () => {
     return;
   }
 
+  // a symbol's pins can move under saved wires (symbol redesign, e.g. the shorter connector
+  // pins) — pull every anchored wire end back onto its pin tip so nets stay connected
+  // — ONCE per loaded component set, never mid-gesture (a wire end being dragged, a part being
+  // moved or a wire being drawn is legitimately off its pin for a moment and must not be re-routed)
+  if (!Sch.drag && !Sch.wireDraft && Sch._healKey !== State.components){
+    Sch._healKey = State.components;
+    schHealAnchoredWires();
+  }
+
   // drop labels whose component/pin no longer exists (part deleted on the board)
   if (State.schLabels.length){
     const ok = (l) => { const c = getComp(l.comp); return c && c.pins[l.pin]; };
@@ -881,13 +901,14 @@ function schDrawNetLabels(ctx, comps, geo){
   // elsewhere joins the net or the stack is pulled apart)
   if (auto){
     const touching = schFullyTouchingNets(comps, geo);
+    const single = schSinglePinNets();
     ctx.fillStyle = "rgba(111,146,184,0.62)";
     for (const c of comps){
       const g = geo.get(c.id);
       for (let i = 0; i < c.pins.length; i++){
         const pin = c.pins[i];
         if (!pin.netId || manual.has(c.id + ":" + i)) continue;
-        if (touching.has(pin.netId)) continue;
+        if (touching.has(pin.netId) || single.has(pin.netId)) continue;
         const net = getNet(pin.netId);
         if (!net || schIsPowerNet(net)) continue;
         const pg = g.pins[i]; if (!pg) continue;
@@ -987,9 +1008,12 @@ function schDrawWires(ctx, conn){
    Pins are never counted on their own, so two part pins touching (with a single wire on
    them) stay a plain 2-conductor node — no dot. Crossings with no shared vertex/end aren't
    junctions either (KiCad semantics). */
-function schDrawJunctions(ctx){
-  const wires = State.schWires;
-  if (!wires || wires.length < 2 || wires.length > 4000) return;
+/* the junction points (schematic mm) for a set of wires — the single rule behind the editor's
+   dots AND every schematic export (KiCad / EasyEDA Std / Pro). `wires` defaults to all of them;
+   the exporters pass only the wires they actually write out. */
+function schJunctionPoints(wires){
+  wires = wires || State.schWires;
+  if (!wires || wires.length < 2 || wires.length > 4000) return [];
   const key = (x, y) => Math.round(x * 10) + "," + Math.round(y * 10);
   // counts are tracked PER NET (null net = wildcard) so coincident vertices of
   // DIFFERENT nets never add up to a false junction dot between unconnected wires
@@ -1004,7 +1028,10 @@ function schDrawJunctions(ctx){
   for (const w of wires){
     const p = w.points; if (!p || p.length < 2) continue;
     const wn = netOf.get(w);
-    for (let i = 0; i + 1 < p.length; i++){ bump(p[i].x, p[i].y, 1, wn); bump(p[i+1].x, p[i+1].y, 1, wn); }
+    for (let i = 0; i + 1 < p.length; i++){
+      if (Math.abs(p[i].x - p[i+1].x) < 0.005 && Math.abs(p[i].y - p[i+1].y) < 0.005) continue;   // zero-length step
+      bump(p[i].x, p[i].y, 1, wn); bump(p[i+1].x, p[i+1].y, 1, wn);
+    }
     if (w.a) bump(p[0].x, p[0].y, 1, wn);
     if (w.b) bump(p[p.length - 1].x, p[p.length - 1].y, 1, wn);
   }
@@ -1028,15 +1055,24 @@ function schDrawJunctions(ctx){
       }
     }
   }
-  // size: ~half a pin-name letter (font is 1.15·zoom px tall), scaling with zoom
-  const r = Math.max(1.8, 0.3 * Sch.zoom);
-  ctx.fillStyle = SCH_WIRE_OK;
+  const out = [];
   for (const e of inc.values()){
     // a junction needs ≥3 conductors of ONE compatible net group (wildcards join any)
     const wild = e.by.get(null) || 0;
     let best = wild;
     for (const [net, n] of e.by) if (net) best = Math.max(best, n + wild);
-    if (best < 3) continue;
+    if (best >= 3) out.push({ x: e.x, y: e.y });
+  }
+  return out;
+}
+
+function schDrawJunctions(ctx){
+  const pts = schJunctionPoints();
+  if (!pts.length) return;
+  // size: ~half a pin-name letter (font is 1.15·zoom px tall), scaling with zoom
+  const r = Math.max(1.8, 0.3 * Sch.zoom);
+  ctx.fillStyle = SCH_WIRE_OK;
+  for (const e of pts){
     ctx.beginPath();
     ctx.arc(schX2S(e.x), schY2S(e.y), r, 0, Math.PI * 2);
     ctx.fill();
@@ -1229,18 +1265,43 @@ function schJunctionsOn(h){
   return out;
 }
 
+/* Repair wires whose anchored end no longer sits on its pin tip: the symbol geometry changed
+   after the wire was drawn (connector symbols got shorter pins, a symbol override changed…).
+   Re-uses schUpdateWiresFor so the neighbouring segment follows and nothing goes diagonal.
+   Cheap no-op when every anchor already matches (the normal case). Returns true if it fixed any. */
+function schHealAnchoredWires(){
+  const wires = State.schWires;
+  if (!wires || !wires.length) return false;
+  const geo = Sch.geo();
+  const stale = new Set();
+  for (const w of wires){
+    const pts = w.points; if (!pts || pts.length < 2) continue;
+    for (const key of ["a", "b"]){
+      const an = w[key];
+      if (!an || an.comp == null || stale.has(an.comp)) continue;
+      const c = getComp(an.comp); if (!c) continue;
+      const p = schPinPos(c, an.pin, geo); if (!p) continue;
+      const e = key === "a" ? pts[0] : pts[pts.length - 1];
+      if (Math.abs(e.x - p.x) > 0.05 || Math.abs(e.y - p.y) > 0.05) stale.add(an.comp);
+    }
+  }
+  for (const id of stale){ const c = getComp(id); if (c) schUpdateWiresFor(c); }
+  return stale.size > 0;
+}
+
 function schUpdateWiresFor(comp){
   const geo = Sch.geo();
   for (const w of State.schWires){
     let touched = false;
     // branches hanging off this wire BEFORE it is re-routed (see the repair below)
-    let junctions = null;
+    let junctions = null, orig = null, movedKeys = [];
     for (const key of ["a", "b"]){
       const an = w[key];
       if (!an || an.comp !== comp.id) continue;
       const p = schPinPos(comp, an.pin, geo);
       if (!p) continue;
-      if (!junctions) junctions = schJunctionsOn(w);
+      if (!junctions){ junctions = schJunctionsOn(w); orig = w.points.map(q => ({ x: q.x, y: q.y })); }
+      movedKeys.push(key);
       const pts = w.points;
       const endIdx = key === "a" ? 0 : pts.length - 1;
       const old = pts[endIdx];
@@ -1289,6 +1350,35 @@ function schUpdateWiresFor(comp){
     // frame while dragging and every branch stays attached.
     if (touched && junctions && junctions.length &&
         junctions.some(j => !schPointOnPath(j.p, w.points))){
+      // 1st choice: keep the wire's ORIGINAL route and only patch the leg at the moved pin
+      // with a small jog. Everything beyond the pin-side corner stays exactly where it was, so
+      // every branch (and the wire's own far-away corners) is untouched. Rebuilding from just the
+      // two ends + junction points (below) throws those corners away and can re-route a long
+      // wire across the sheet (a vertical run snapping to the far end's column).
+      if (orig.length >= 3 && movedKeys.length === 1){
+        const alt = orig.map(q => ({ x: q.x, y: q.y }));
+        const first = movedKeys[0] === "a";
+        const pe = first ? 0 : alt.length - 1, ni = first ? 1 : alt.length - 2;
+        const P = w.points[first ? 0 : w.points.length - 1];     // new pin tip
+        const nb = alt[ni];
+        alt[pe] = { x: P.x, y: P.y };
+        const jog = [];
+        if (Math.abs(P.x - nb.x) > 0.01 && Math.abs(P.y - nb.y) > 0.01){
+          // leave the pin horizontally (toward nb), step to nb's row, then run to nb
+          const dx = nb.x - P.x, g = SCH_GRID;
+          const mx = Math.abs(dx) >= 2 * g ? P.x + Math.sign(dx) * g : nb.x;
+          if (mx !== nb.x) jog.push({ x: mx, y: P.y }, { x: mx, y: nb.y });
+          else jog.push({ x: P.x, y: nb.y });
+        }
+        if (jog.length){
+          if (first) alt.splice(1, 0, ...jog); else alt.splice(alt.length - 1, 0, ...jog.reverse());
+        }
+        const clean = schCleanThrough(alt, junctions.map(j => j.p));
+        if (junctions.every(j => schPointOnPath(j.p, clean)) && !diagonal(clean)){
+          w.points = clean;
+          continue;
+        }
+      }
       const A = w.points[0], B = w.points[w.points.length - 1];
       const path = [{ x: A.x, y: A.y }];
       let prevDir = null;
@@ -1302,6 +1392,10 @@ function schUpdateWiresFor(comp){
       }
       w.points = schCleanThrough(path, junctions.map(j => j.p));
     }
+    // drop zero-length steps / redundant collinear vertices left by the shifts above (moving a
+    // part up and back down leaves a degenerate jog); branch points are kept. Duplicate vertices
+    // would otherwise be counted as extra wire ends and spawn phantom junction dots.
+    if (touched) w.points = schCleanThrough(w.points, (junctions || []).map(j => j.p));
   }
 }
 

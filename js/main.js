@@ -947,6 +947,17 @@ function wireDialogs(){
   $("#export-download").addEventListener("click", ()=>{
     const fmt = $("#export-format").value;
     if (fmt === "gerber"){ downloadGerbers(); return; }   // multi-file → zip
+    if (fmt === "easyepro"){                               // .epro2 = a zip (project2.json + .epru)
+      const blob = makeZipBlob(exportEasyEDAProFiles($("#export-arrange").value));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "Schematic.epro2";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      UI.toast("Exported Schematic.epro2");
+      return;
+    }
     const f = netlistFor(fmt, $("#export-arrange").value);
     downloadFile((f.base || "netlist") + "." + f.ext, f.text, f.mime);
   });
