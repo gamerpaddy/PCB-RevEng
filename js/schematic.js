@@ -902,13 +902,19 @@ function schDrawNetLabels(ctx, comps, geo){
   if (auto){
     const touching = schFullyTouchingNets(comps, geo);
     const single = schSinglePinNets();
+    // pins that a drawn wire already ties to another pin of their net: the wire says it all,
+    // so neither end carries a label (labels only mark pins that are NOT wired together)
+    const wired = new Set();
+    for (const info of schConnectivity(comps, geo, true).values())
+      for (const grp of info.groups) if (grp.length > 1) for (const q of grp) wired.add(q.key);
     ctx.fillStyle = "rgba(111,146,184,0.62)";
     for (const c of comps){
       const g = geo.get(c.id);
+      if (g && (g.isBox || g.isConn)) continue;      // ICs/connectors name pins inside the box instead
       for (let i = 0; i < c.pins.length; i++){
         const pin = c.pins[i];
         if (!pin.netId || manual.has(c.id + ":" + i)) continue;
-        if (touching.has(pin.netId) || single.has(pin.netId)) continue;
+        if (touching.has(pin.netId) || single.has(pin.netId) || wired.has(c.id + ":" + i)) continue;
         const net = getNet(pin.netId);
         if (!net || schIsPowerNet(net)) continue;
         const pg = g.pins[i]; if (!pg) continue;
@@ -1582,6 +1588,7 @@ function schDrawSymbol(ctx, c, g){
   // pin numbers / names stay upright — positions rotated/flipped, text not
   const showText = s > 3.2;
   if (showText){
+    const bothSides = new Set(g.pins.filter(Boolean).map(q => q.angle || 0)).size > 1;
     for (let i = 0; i < c.pins.length; i++){
       const pg = g.pins[i]; if (!pg) continue;
       const a = (pg.angle || 0) * Math.PI / 180;
@@ -1593,9 +1600,27 @@ function schDrawSymbol(ctx, c, g){
         ctx.textAlign = "center";
         ctx.fillText(c.pins[i].num, X + mid.x * s, Y - mid.y * s - 0.35 * s);
       }
-      if (!g.hideNames && c.pins[i].name){
-        // net names are no longer drawn inside the box — the outward net labels
-        // (auto or manual) carry them without obstructing the symbol
+      if (g.isBox || g.isConn){
+        // ICs + connectors: the pin's name INSIDE the box — or, for an unnamed pin, its net name
+        // (small text, always, even when the net touches no other pin). The outward auto net
+        // labels are not drawn for these parts (see schDrawNetLabels).
+        const pn = c.pins[i];
+        const net = pn.netId ? getNet(pn.netId) : null;
+        const fromName = !!pn.name && (g.isConn || !g.hideNames);
+        const text = fromName ? pn.name : (net ? net.name : "");
+        if (text){
+          const conn = !!g.isConn;
+          const bodyW = Math.max(1.5, g.w - (conn ? 2 * pg.len : 0));
+          const avail = (bothSides ? bodyW / 2 : bodyW) - 0.4;
+          let fs = (fromName && !conn) ? 1.15 : Math.min(0.95, avail / (text.length * 0.55));
+          if (fromName && !conn) fs = 1.15; else fs = Math.max(0.55, fs);
+          const inn = schXf(c, pg.x + Math.cos(a)*(pg.len + (conn ? 0.2 : 0.6)), pg.y + Math.sin(a)*(pg.len + (conn ? 0.2 : 0.6)));
+          ctx.fillStyle = fromName ? "#aeb7c2" : "rgba(111,146,184,0.9)";
+          ctx.font = (fs * s) + "px sans-serif";
+          ctx.textAlign = eff === 0 ? "left" : eff === 180 ? "right" : "center";
+          ctx.fillText(text, X + inn.x * s, Y - inn.y * s + (conn ? -0.25 : 0.4) * s);
+        }
+      } else if (!g.hideNames && c.pins[i].name){
         const inn = schXf(c, pg.x + Math.cos(a)*(pg.len + 0.6), pg.y + Math.sin(a)*(pg.len + 0.6));
         ctx.fillStyle = "#aeb7c2";
         ctx.font = (1.15 * s) + "px sans-serif";
