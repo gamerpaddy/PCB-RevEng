@@ -13,10 +13,11 @@ function traceAngleSnap(prev, x, y){
 }
 
 /* The point a trace click/preview should land on: a conductor snap always wins;
-   otherwise, when angle-snap is on and a segment is in progress, constrain to 45°. */
+   otherwise, when angle-snap is on and a segment is in progress, constrain to 45°.
+   Holding Ctrl (Tools.freeAngle) temporarily switches to free placement. */
 function tracePointAt(w, snap){
   if (snap) return { x:snap.x, y:snap.y };
-  if (Tools.angleSnap && Tools.tracePts && Tools.tracePts.length)
+  if (Tools.angleSnap && !Tools.freeAngle && Tools.tracePts && Tools.tracePts.length)
     return traceAngleSnap(Tools.tracePts[Tools.tracePts.length-1], w.x, w.y);
   return { x:w.x, y:w.y };
 }
@@ -25,6 +26,7 @@ function tracePointAt(w, snap){
 function traceCursorPoint(){ return tracePointAt(Tools.cursor, Tools.snap); }
 
 function traceDown(w, e){
+  Tools.freeAngle = !!(e.ctrlKey || e.metaKey);   // Ctrl = free angle for this point
   // Shift = free placement: don't snap this point to a conductor (mirrors the via tool's
   // reserved use of Shift-to-disable-snap)
   const snap = e.shiftKey ? null : snapToConductor(w.x, w.y, Tools.tracePts ? Tools.traceSide : UI.copperSide(), true, State.traceW);

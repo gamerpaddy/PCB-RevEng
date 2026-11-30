@@ -897,6 +897,13 @@ function schPreviewSVG(mode){
     el.push('<rect x="'+f(p.x-g.w/2)+'" y="'+f(p.y-g.h/2)+'" width="'+f(g.w)+'" height="'+f(g.h)+'" rx="1" fill="'+fill+'" stroke="'+stroke+'" stroke-width="0.4"/>');
     const fs = Math.min(3.2, g.h*0.5);
     el.push('<text x="'+f(p.x)+'" y="'+f(p.y)+'" fill="#fff" font-size="'+f(fs)+'" text-anchor="middle" dominant-baseline="central" font-family="Consolas,monospace">'+_svgEsc(c.ref)+'</text>');
+    // no-connect pins: a small red X on the pin tip
+    for (let i=0;i<c.pins.length;i++){
+      if (!c.pins[i].nc) continue;
+      const pg = g.pins[i]; if (!pg) continue;
+      const x = p.x+pg.x, y = p.y-pg.y, d = 0.8;
+      el.push('<path d="M'+f(x-d)+' '+f(y-d)+'L'+f(x+d)+' '+f(y+d)+'M'+f(x-d)+' '+f(y+d)+'L'+f(x+d)+' '+f(y-d)+'" stroke="#e5484d" stroke-width="0.35" fill="none"/>');
+    }
   }
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="'+f(minX)+' '+f(minY)+' '+f(maxX-minX)+' '+f(maxY-minY)+'" preserveAspectRatio="xMidYMid meet">'+el.join("")+'</svg>';
 }
@@ -1013,6 +1020,13 @@ function exportKiCadSch(mode){
     L.push('  )');
     for (let i=0;i<c.pins.length;i++){
       const p2 = c.pins[i];
+      if (p2.nc){
+        // no-connect marker (the X) on the pin tip
+        const ng = g.pins[i] || { x: -g.w/2-2.54, y: 0 };
+        const nr = schRot2d(ng.x * (fh?-1:1), ng.y * (fv?-1:1), rot);
+        L.push('  (no_connect (at ' + F(X + nr.x) + ' ' + F(Y - nr.y) + ') (uuid ' + _uuid() + '))');
+        continue;
+      }
       if (!p2.netId) continue;
       if (wiredNets.has(p2.netId)) continue;   // net fully drawn as wires — no label needed
       const net = getNet(p2.netId);

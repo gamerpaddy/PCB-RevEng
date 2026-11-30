@@ -183,6 +183,7 @@ function onPointerMove(e){
   Tools.cursor = w;
   UI.setStatusPos(w);
   Tools._lastPt = pt; Tools._lastEvt = e;
+  Tools.freeAngle = !!(e.ctrlKey || e.metaKey);   // trace tool: Ctrl = bypass 45° angle snap
 
   if (Tools.drag){
     handleDrag(pt, w, e);

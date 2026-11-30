@@ -706,6 +706,14 @@ function showCanvasContextMenu(cx, cy, w){
 
 /* ---------------- keyboard ---------------- */
 function wireKeyboard(){
+  // Ctrl held = free-angle trace placement; refresh the rubber-band without needing a mouse move
+  const syncFreeAngle = e => {
+    if (e.key !== "Control" && e.key !== "Meta") return;
+    const f = e.type === "keydown";
+    if (Tools.freeAngle !== f){ Tools.freeAngle = f; if (Tools.name === "trace" && Tools.tracePts) requestRender(); }
+  };
+  window.addEventListener("keydown", syncFreeAngle);
+  window.addEventListener("keyup", syncFreeAngle);
   window.addEventListener("keydown", e => {
     if (e.target.matches("input,select,textarea")) return;
     if (document.querySelector("dialog[open]")) return; // dialogs own the keyboard (Esc closes natively)

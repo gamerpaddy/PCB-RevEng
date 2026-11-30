@@ -1468,6 +1468,23 @@ function schDrawSymbol(ctx, c, g){
   }
   ctx.restore();
 
+  // no-connect pins get a KiCad-style X on the pin tip
+  for (let i = 0; i < c.pins.length; i++){
+    if (!c.pins[i].nc) continue;
+    const pg = g.pins[i]; if (!pg) continue;
+    const t = schXf(c, pg.x, pg.y), h = 0.7 * s;
+    const tx = X + t.x * s, ty = Y - t.y * s;
+    ctx.save();
+    ctx.strokeStyle = "#e5484d";
+    ctx.lineWidth = Math.max(1.2, Math.min(2.4, 0.2 * s));
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(tx - h, ty - h); ctx.lineTo(tx + h, ty + h);
+    ctx.moveTo(tx - h, ty + h); ctx.lineTo(tx + h, ty - h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // pin numbers / names stay upright — positions rotated/flipped, text not
   const showText = s > 3.2;
   if (showText){

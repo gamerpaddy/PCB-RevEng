@@ -642,7 +642,7 @@ UI.inspectTraceTool = () => {
        <option value="free">Free (any angle)</option>
        <option value="snap">Snap to 45°</option>
      </select>`)}
-    <div class="panel-hint">Shift+W opens a quick width picker (works mid-route too). Angle snap constrains each new segment to 45° steps from the previous point. Pads/vias still snap normally.</div>`;
+    <div class="panel-hint">Shift+W opens a quick width picker (works mid-route too). Angle snap constrains each new segment to 45° steps from the previous point; hold Ctrl for free angle. Pads/vias still snap normally.</div>`;
   box.appendChild(sec);
   const applyW = (px) => { UI.setTraceWidth(px); UI.refreshInspector(); requestRender(); };
   sec.querySelector("#i-twmm").addEventListener("change",  e => applyW((parseFloat(e.target.value)||0) * State.pxPerMm));
