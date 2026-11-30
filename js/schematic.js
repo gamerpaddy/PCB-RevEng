@@ -1629,8 +1629,20 @@ function schDrawSymbol(ctx, c, g){
           const inn = schXf(c, pg.x + Math.cos(a)*(pg.len + (conn ? 0.2 : 0.6)), pg.y + Math.sin(a)*(pg.len + (conn ? 0.2 : 0.6)));
           ctx.fillStyle = fromName ? "#aeb7c2" : "rgba(111,146,184,0.9)";
           ctx.font = (fs * s) + "px sans-serif";
-          ctx.textAlign = eff === 0 ? "left" : eff === 180 ? "right" : "center";
-          ctx.fillText(text, X + inn.x * s, Y - inn.y * s + (conn ? -0.25 : 0.4) * s);
+          const off = (conn ? -0.25 : 0.4) * s;
+          if (eff === 90 || eff === 270){
+            // pin on the top/bottom edge: neighbouring pins are only one pitch apart, so horizontal
+            // text would collide — run it along the pin, into the body (rotated, KiCad-style)
+            ctx.save();
+            ctx.translate(X + inn.x * s, Y - inn.y * s);
+            ctx.rotate(eff === 270 ? Math.PI / 2 : -Math.PI / 2);
+            ctx.textAlign = "left";
+            ctx.fillText(text, 0, off);
+            ctx.restore();
+          } else {
+            ctx.textAlign = eff === 0 ? "left" : "right";
+            ctx.fillText(text, X + inn.x * s, Y - inn.y * s + off);
+          }
         }
       } else if (!g.hideNames && c.pins[i].name){
         const inn = schXf(c, pg.x + Math.cos(a)*(pg.len + 0.6), pg.y + Math.sin(a)*(pg.len + 0.6));
@@ -2143,6 +2155,35 @@ Sch.onMove = (p, e) => {
   }
 };
 
+/* hover tooltip riding the cursor: the net of the pin or wire under it */
+function schUpdateNetTip(p, e){
+  let el = Sch._netTip;
+  if (!el){
+    el = Sch._netTip = document.createElement("div");
+    el.style.cssText = "position:fixed;z-index:9999;pointer-events:none;display:none;padding:2px 7px;" +
+      "font:12px sans-serif;color:#cfe8ff;background:rgba(18,26,38,0.92);border:1px solid #4da3ff;border-radius:4px;white-space:nowrap";
+    document.body.appendChild(el);
+  }
+  let text = "";
+  if (p && e && !Sch.drag){
+    const pin = schFindPin(p.x, p.y, 9);
+    if (pin){
+      const pn = pin.comp.pins[pin.pin] || {};
+      const net = pn.netId ? getNet(pn.netId) : null;
+      text = (net ? net.name : "(no net)") + "  ·  " + pin.comp.ref + "." + (pn.name || pn.num);
+    } else {
+      const ws = schWireSegHit(p.x, p.y);
+      const nid = ws && schWireNet(ws.w);
+      const net = nid ? getNet(nid) : null;
+      if (net) text = net.name;
+    }
+  }
+  if (!text){ el.style.display = "none"; return; }
+  el.textContent = text;
+  el.style.left = (e.clientX + 14) + "px"; el.style.top = (e.clientY + 18) + "px";
+  el.style.display = "block";
+}
+
 /* nudge the current selection (box selection or selected part) one grid step */
 Sch.nudgeSelection = (dx, dy) => {
   const targets = Sch.boxSel.length ? Sch.boxSel
@@ -2446,6 +2487,7 @@ Sch.wire = () => {
     Sch._lastP = p; Sch._lastEvt = e;
     Sch.onMove(p, e);
     schUpdateEdgeScroll(p);
+    schUpdateNetTip(p, e);
   });
 
   // no pointer capture in wire mode → move events stop at the canvas border; kill the
@@ -2453,6 +2495,7 @@ Sch.wire = () => {
   cv.addEventListener("pointerleave", () => {
     Sch._lastP = null;
     schStopEdgeScroll();
+    schUpdateNetTip(null);
     if (Sch.hotPin){ Sch.hotPin = null; Sch.requestRender(); }
   });
 
