@@ -1601,6 +1601,193 @@ function schShiftWires(wires, dx, dy){
   for (const r of riders) schMoveRider(r, dx, dy);
 }
 
+/* ---------- box-selection "stretch" move ----------
+   Moving a marquee selection carries every wire VERTEX that lies inside the marquee rectangle
+   (corners, junction points, free ends) together with the symbols, and ALWAYS the first vertex
+   after a moving pin (the end of the pin's stub: a corner or a junction) so a stub keeps its
+   length and the stretching happens further along the wire. Vertices outside stay put and their
+   legs stretch (the neighbouring corner follows along the shared axis so nothing goes diagonal;
+   a pinned neighbour gets an elbow). A free end resting on a wire that can't follow stays put
+   (that branch re-routes instead), and free ends of OUTSIDE wires that rest on a shifting leg ride
+   along. Built once per drag. */
+function schBuildShiftCtx(movableIds, rect){
+  if (!rect) return null;
+  const E = 0.01;
+  const inR = (q) => q.x >= rect.lx - E && q.x <= rect.hx + E && q.y >= rect.ly - E && q.y <= rect.hy + E;
+  const M = new Set();
+  const ancOf = (w, i) => i === 0 ? w.a : i === w.points.length - 1 ? w.b : null;
+  for (const w of State.schWires){
+    if (!w.points) continue;
+    const last = w.points.length - 1;
+    w.points.forEach((q, i) => { if (!ancOf(w, i) && inR(q)) M.add(q); });
+    // the stub leaving a moving pin keeps its length: its far end (first corner / junction) moves too
+    if (last >= 2){
+      if (w.a && movableIds.has(w.a.comp) && !w.b) M.add(w.points[1]);
+      else if (w.a && movableIds.has(w.a.comp) && 1 < last) M.add(w.points[1]);
+      if (w.b && movableIds.has(w.b.comp) && last - 1 > 0) M.add(w.points[last - 1]);
+    } else if (last === 1){
+      if (w.a && movableIds.has(w.a.comp) && !w.b) M.add(w.points[1]);          // pin → free end (a T branch)
+      if (w.b && movableIds.has(w.b.comp) && !w.a) M.add(w.points[0]);
+    }
+  }
+  const isMoved = (w, i) => { const an = ancOf(w, i); return an ? movableIds.has(an.comp) : M.has(w.points[i]); };
+  const hostOf = (w, q) => {
+    for (const o of State.schWires){
+      if (o === w || !o.points) continue;
+      for (let k = 0; k + 1 < o.points.length; k++)
+        if (distToSeg(q.x, q.y, o.points[k], o.points[k+1]) <= 0.05) return { o, k };
+    }
+    return null;
+  };
+  // a moving free end resting on a wire whose leg doesn't move at all can't follow → leave it
+  for (let n = 0, changed = true; changed && n < 8; n++){
+    changed = false;
+    for (const w of State.schWires){
+      if (!w.points) continue;
+      for (const i of [0, w.points.length - 1]){
+        if (ancOf(w, i) || !M.has(w.points[i])) continue;
+        const h = hostOf(w, w.points[i]); if (!h) continue;
+        if (!isMoved(h.o, h.k) && !isMoved(h.o, h.k + 1)){ M.delete(w.points[i]); changed = true; }
+      }
+    }
+  }
+  // outside wires whose free end rests on a leg that shifts ride along with it
+  const riders = [], pinnedEnds = new Set();
+  for (const w of State.schWires){
+    if (!w.points || w.points.length < 2) continue;
+    for (const [i, end] of [[0, "a"], [w.points.length - 1, "b"]]){
+      if (w[end] || M.has(w.points[i])) continue;
+      const h = hostOf(w, w.points[i]); if (!h) continue;
+      const e1 = isMoved(h.o, h.k), e2 = isMoved(h.o, h.k + 1);
+      if (!e1 && !e2){ pinnedEnds.add(w.points[i]); continue; }       // rests on a fixed wire → must stay put
+      const dir = schSegDir(h.o.points[h.k], h.o.points[h.k+1]);
+      if (!e1 !== !e2 && !dir) continue;
+      riders.push({ w, end, full: e1 && e2, dir });
+    }
+  }
+  // every free end resting on a wire (T junction): re-checked after each frame, and snapped back
+  // onto its host if the move would have torn it off
+  const tees = [];
+  for (const w of State.schWires){
+    if (!w.points || w.points.length < 2) continue;
+    for (const end of ["a", "b"]){
+      if (w[end]) continue;
+      const h = hostOf(w, w.points[end === "a" ? 0 : w.points.length - 1]);
+      if (h) tees.push({ w, end, o: h.o });
+    }
+  }
+  const wires = State.schWires.filter(w => w.points && w.points.some((q, i) => isMoved(w, i)));
+  return { ids: movableIds, M, riders, wires, pinnedEnds, tees,
+    touched: () => wires.concat(riders.map(r => r.w)) };
+}
+/* one frame of the stretch move: shift by (dx,dy) */
+function schApplyShift(ctx, dx, dy){
+  if (!dx && !dy) return;
+  const diag = (a, b) => Math.abs(a.x - b.x) > 0.01 && Math.abs(a.y - b.y) > 0.01;
+  const applied = new Map();                       // vertex -> shift it already received this frame
+  const note = (q, ax, ay) => { const e = applied.get(q) || { x: 0, y: 0 }; e.x += ax; e.y += ay; applied.set(q, e); };
+  for (const w of ctx.wires){
+    const pts = w.points, last = pts.length - 1;
+    const ancOf = (i) => i === 0 ? w.a : i === last ? w.b : null;
+    const moved = pts.map((q, i) => { const an = ancOf(i); return an ? ctx.ids.has(an.comp) : ctx.M.has(q); });
+    const old = pts.map(q => ({ x: q.x, y: q.y }));
+    pts.forEach((q, i) => { if (moved[i]){ q.x += dx; q.y += dy; note(q, dx, dy); } });
+    const adjX = new Set(), adjY = new Set();
+    pts.forEach((q, i) => {
+      if (!moved[i]) return;
+      for (const nb of [i - 1, i + 1]){
+        if (nb < 0 || nb > last || moved[nb] || ancOf(nb) || ctx.pinnedEnds.has(pts[nb])) continue;      // moving / pinned neighbours stay as they are
+        if (Math.abs(old[nb].y - old[i].y) < 0.01){ if (!adjY.has(nb)){ pts[nb].y += dy; adjY.add(nb); note(pts[nb], 0, dy); } }
+        else if (Math.abs(old[nb].x - old[i].x) < 0.01){ if (!adjX.has(nb)){ pts[nb].x += dx; adjX.add(nb); note(pts[nb], dx, 0); } }
+      }
+    });
+    if (pts.some((q, i) => i && diag(pts[i-1], q))){
+      const out = [pts[0]];
+      for (let i = 1; i < pts.length; i++){
+        const a = out[out.length - 1], b = pts[i];
+        if (diag(a, b)){
+          const prev = out.length > 1 ? schSegDir(out[out.length - 2], a) : null;
+          for (const t of schOrthoPath(a, b, prev)) out.push(t === b ? b : { x: t.x, y: t.y });
+        } else out.push(b);
+      }
+      w.points = out;
+    }
+  }
+  for (const r of ctx.riders){
+    const w = r.w;
+    const idx = r.end === "a" ? 0 : w.points.length - 1;
+    const got = applied.get(w.points[idx]) || { x: 0, y: 0 };            // already moved as a neighbour of a moving vertex
+    const rdx = (r.full ? dx : (r.dir === "h" ? 0 : dx)) - got.x, rdy = (r.full ? dy : (r.dir === "h" ? dy : 0)) - got.y;
+    if (Math.abs(rdx) < 1e-9 && Math.abs(rdy) < 1e-9) continue;
+    schMoveRider({ w, idx }, rdx, rdy);
+  }
+  // keep every T junction attached: an end torn off its host snaps to the nearest point on it
+  for (const t of ctx.tees){
+    const w = t.w, idx = t.end === "a" ? 0 : w.points.length - 1, q = w.points[idx];
+    if (schPointOnPath(q, t.o.points)) continue;
+    let best = null;
+    for (let i = 0; i + 1 < t.o.points.length; i++){
+      const pr = projectOnSeg(q.x, q.y, t.o.points[i], t.o.points[i+1]);
+      const d = Math.hypot(pr.x - q.x, pr.y - q.y);
+      if (!best || d < best.d) best = { d, x: pr.x, y: pr.y };
+    }
+    if (best && best.d < 25) schMoveRider({ w, idx }, best.x - q.x, best.y - q.y);
+  }
+}
+/* tidy wires after a stretch move: collapse zero-length steps, back-track spurs (a leg that
+   runs out and straight back) and redundant collinear vertices — except where another wire's
+   end rests on the vertex (that vertex is a real connection point) */
+function schTidyWires(list){
+  const seen = new Set();
+  for (const w of list){
+    if (!w || seen.has(w) || !w.points || w.points.length < 2) continue;
+    seen.add(w);
+    const others = [];
+    for (const o of State.schWires){
+      if (o === w || !o.points || o.points.length < 2) continue;
+      others.push(o.points[0], o.points[o.points.length - 1]);
+    }
+    const E = 0.01, same = (p, q) => Math.abs(p.x - q.x) < E && Math.abs(p.y - q.y) < E;
+    const needed = (q) => others.some(t => Math.abs(t.x - q.x) < 0.06 && Math.abs(t.y - q.y) < 0.06);
+    let pts = w.points.slice();
+    for (let guard = 0; guard < 50; guard++){
+      let changed = false;
+      // zero-length steps (never drop an anchored end)
+      for (let i = pts.length - 1; i >= 1 && pts.length > 2; i--){
+        if (!same(pts[i], pts[i-1])) continue;
+        const iEnd = i === pts.length - 1, jEnd = i - 1 === 0;
+        const dropI = !(iEnd && w.b) && !(needed(pts[i]) && !needed(pts[i-1]));
+        if (dropI && !(iEnd && w.b)) pts.splice(i, 1);
+        else if (!(jEnd && w.a)) pts.splice(i - 1, 1);
+        else continue;
+        changed = true; break;
+      }
+      if (changed) continue;
+      // back-track spurs: a → b → c collinear with b a turn-around
+      for (let i = 1; i + 1 < pts.length; i++){
+        const a = pts[i-1], b = pts[i], c = pts[i+1];
+        const v = Math.abs(a.x - b.x) < E && Math.abs(b.x - c.x) < E, h = Math.abs(a.y - b.y) < E && Math.abs(b.y - c.y) < E;
+        const back = (v && (b.y - a.y) * (c.y - b.y) < 0) || (h && (b.x - a.x) * (c.x - b.x) < 0);
+        if (back && !needed(b)){ pts.splice(i, 1); changed = true; break; }
+      }
+      if (!changed) break;
+    }
+    w.points = schCleanThrough(pts, others);
+  }
+}
+
+/* stretch context for the current box selection (null -> no marquee rectangle known) */
+function schCtxForBox(movableComps){
+  const bw = Sch.boxWires;
+  if (!bw || bw.sel !== Sch.boxSel || !bw.rect) return null;
+  return schBuildShiftCtx(new Set(movableComps.map(c => c.id)), bw.rect);
+}
+/* the marquee rectangle travels with the selection */
+function schBoxRectShift(dx, dy){
+  const r = Sch.boxWires && Sch.boxWires.rect;
+  if (r){ r.lx += dx; r.hx += dx; r.ly += dy; r.hy += dy; }
+}
+
 /* ---------- junction dragging ----------
    Grab the dot where 3+ wires meet and move it: every wire VERTEX sitting on it moves to the
    new point (neighbouring legs follow to stay at 90°, re-elbowed where they can't). When the
@@ -2373,13 +2560,16 @@ Sch.onMove = (p, e) => {
       const nx = schSnap(mx), ny = schSnap(my);
       const dx = nx - d.cx, dy = ny - d.cy;
       if (!dx && !dy) return;
-      if (!d.armed){ pushUndo("move schematic selection"); d.armed = true; }
-      d.moved = true; d.cx = nx; d.cy = ny;
       const movable = Sch.boxSel.filter(c => !compSchMoveLocked(c));
+      if (!d.armed){ pushUndo("move schematic selection"); d.armed = true; d.vctx = schCtxForBox(movable); }
+      d.moved = true; d.cx = nx; d.cy = ny;
       for (const c of movable){ c.schX += dx; c.schY += dy; }
-      schShiftWires(schMovingBoxWires(movable), dx, dy);
-      const mids = new Set(movable.map(c => c.id));
-      for (const c of movable) schUpdateWiresFor(c, mids);
+      if (d.vctx){ schApplyShift(d.vctx, dx, dy); schBoxRectShift(dx, dy); }
+      else {
+        schShiftWires(schMovingBoxWires(movable), dx, dy);
+        const mids = new Set(movable.map(c => c.id));
+        for (const c of movable) schUpdateWiresFor(c, mids);
+      }
       Sch.render();
       return;
     }
@@ -2413,13 +2603,18 @@ Sch.onMove = (p, e) => {
         // record which pins are touching a stationary same-net pin right now, so pulling
         // them apart can drop a wire in the gap (see schSpawnTouchWires on release)
         d.touchPairs = schTouchingPairs(movable.map(it => it.c));
+        d.vctx = d.kind === "group" ? schCtxForBox(movable.map(it => it.c)) : null;   // vertices inside the marquee travel too
       }
       d.moved = true;
       const shX = nx - lead.c.schX, shY = ny - lead.c.schY;
       for (const it of movable){ it.c.schX += shX; it.c.schY += shY; }
-      // wires boxed with the symbols travel with them (rigidly), then the rest re-route to pins
-      if (d.kind === "group") schShiftWires(schMovingBoxWires(movable.map(it => it.c)), shX, shY);
-      { const mids = new Set(movable.map(it => it.c.id)); for (const it of movable) schUpdateWiresFor(it.c, mids); }
+      if (d.vctx){
+        schApplyShift(d.vctx, shX, shY); schBoxRectShift(shX, shY);
+      } else {
+        // wires boxed with the symbols travel with them (rigidly), then the rest re-route to pins
+        if (d.kind === "group") schShiftWires(schMovingBoxWires(movable.map(it => it.c)), shX, shY);
+        const mids = new Set(movable.map(it => it.c.id)); for (const it of movable) schUpdateWiresFor(it.c, mids);
+      }
       Sch.render();
       return;
     }
@@ -2474,7 +2669,9 @@ Sch.nudgeSelection = (dx, dy) => {
     const now = Date.now();
     if (!Sch._nudgeAt || now - Sch._nudgeAt > 1500) pushUndo("move schematic selection");
     Sch._nudgeAt = now;
-    schShiftWires(ws, dx * SCH_GRID, dy * SCH_GRID);
+    const vc = schCtxForBox([]);
+    if (vc){ schApplyShift(vc, dx * SCH_GRID, dy * SCH_GRID); schBoxRectShift(dx * SCH_GRID, dy * SCH_GRID); schTidyWires(vc.touched()); }
+    else schShiftWires(ws, dx * SCH_GRID, dy * SCH_GRID);
     Sch.render();
     return true;
   }
@@ -2491,8 +2688,12 @@ Sch.nudgeSelection = (dx, dy) => {
     c.schX = schSnap(c.schX + dx * SCH_GRID);
     c.schY = schSnap(c.schY + dy * SCH_GRID);
   }
-  if (Sch.boxSel.length) schShiftWires(schMovingBoxWires(movable), lead.schX - bx, lead.schY - by);
-  { const mids = new Set(movable.map(c => c.id)); for (const c of movable) schUpdateWiresFor(c, mids); }
+  const vctx = Sch.boxSel.length ? schCtxForBox(movable) : null;      // built from the pre-move wire geometry
+  if (vctx){ schApplyShift(vctx, lead.schX - bx, lead.schY - by); schBoxRectShift(lead.schX - bx, lead.schY - by); schTidyWires(vctx.touched()); }
+  else {
+    if (Sch.boxSel.length) schShiftWires(schMovingBoxWires(movable), lead.schX - bx, lead.schY - by);
+    const mids = new Set(movable.map(c => c.id)); for (const c of movable) schUpdateWiresFor(c, mids);
+  }
   schWarnForeignPinWires(movable);
   Sch.render();
   return true;
@@ -2828,7 +3029,7 @@ Sch.wire = () => {
         Sch.boxSel = State.components.filter(c => typeof c.schX === "number" &&
           c.schX >= lx && c.schX <= hx && c.schY >= ly && c.schY <= hy);
         const bws = schComputeBoxWires(lx, hx, ly, hy, Sch.boxSel);
-        Sch.boxWires = { sel: Sch.boxSel, wires: bws };
+        Sch.boxWires = { sel: Sch.boxSel, wires: bws, rect: { lx, hx, ly, hy } };
         const nS = Sch.boxSel.length, nW = bws.length;
         UI.toast(nS || nW ? [nS && (nS + " symbol" + (nS===1?"":"s")), nW && (nW + " wire" + (nW===1?"":"s"))].filter(Boolean).join(" + ") + " selected — drag / arrows / wheel-click to move" : "Nothing in the box");
       }
@@ -2873,6 +3074,7 @@ Sch.wire = () => {
       return;
     }
     if (d.kind === "wiregroup"){
+      if (d.vctx) schTidyWires(d.vctx.touched());
       if (d.moved) schWarnForeignPinWires(Sch.boxSel.filter(c => !compSchMoveLocked(c)));
       Sch.render();
       return;
@@ -2894,6 +3096,7 @@ Sch.wire = () => {
       if (c){ Sch.boxSel = []; UI.select({ type: "comp", comp: c }); }
       Sch.render();
     } else if (d.moved){
+      if (d.vctx) schTidyWires(d.vctx.touched());
       // a moved symbol/group that pulled touching pins apart leaves a wire behind
       if ((d.kind === "comp" || d.kind === "group") && d.touchPairs && d.touchPairs.length)
         schSpawnTouchWires(d.touchPairs);
@@ -3065,7 +3268,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 63;
+const SCH_BUILD = 66;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
