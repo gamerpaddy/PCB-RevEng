@@ -1879,6 +1879,7 @@ function schPointOnPath(p, pts){
 /* wire + segment index under a screen point (for click-select and segment dragging) */
 function schWireSegHit(sx, sy){
   const tol = 5;
+  let best = null;                                   // nearest segment within tol (ties → topmost wire)
   for (let k = State.schWires.length - 1; k >= 0; k--){
     const w = State.schWires[k];
     const pts = w.points;
@@ -1890,10 +1891,11 @@ function schWireSegHit(sx, sy){
       let t = ((sx - ax)*dx + (sy - ay)*dy) / len2;
       t = Math.max(0, Math.min(1, t));
       const px = ax + t*dx - sx, py = ay + t*dy - sy;
-      if (px*px + py*py <= tol*tol) return { w, i };
+      const d2 = px*px + py*py;
+      if (d2 <= tol*tol && (!best || d2 < best.d2 - 0.01)) best = { w, i, d2 };
     }
   }
-  return null;
+  return best ? { w: best.w, i: best.i } : null;
 }
 
 /* a wire endpoint within tol screen px, or null. Grabs EITHER a free/stray end OR one
@@ -3132,7 +3134,18 @@ Sch.wire = () => {
     if (Sch.mode === "wire"){ Sch.finishWire(null); return; }   // end a wire mid-air (stays red)
     const lab = schLabelHit(p.x, p.y);
     if (lab){ Sch.editLabel(lab); return; }
-    const c = Sch.hit(schS2X(p.x), schS2Y(p.y));
+    const mx = schS2X(p.x), my = schS2Y(p.y);
+    const c = Sch.hit(mx, my);
+    // double-click a wire → select just THAT segment (Delete removes / cuts only this leg)
+    const ws = schWireSegHit(p.x, p.y);
+    if (ws && !(c && schPtInBody(c, mx, my))){
+      Sch.selSeg = { w: ws.w, i: ws.i };
+      Sch.selWire = null; Sch.selWires = null; Sch.selLabel = null; Sch.boxSel = [];
+      UI.select(null);
+      UI.toast("Segment selected — Delete removes just this leg");
+      Sch.render();
+      return;
+    }
     if (c) UI.openQuickEdit(c);
   });
 
@@ -3268,7 +3281,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 66;
+const SCH_BUILD = 67;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
