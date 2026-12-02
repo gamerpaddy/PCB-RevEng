@@ -1310,6 +1310,18 @@ function schHealAnchoredWires(){
 
 function schUpdateWiresFor(comp){
   const geo = Sch.geo();
+  // a wire with BOTH ends on this part (a loop between two of its pins) moves as one rigid piece
+  // when the part just translates — re-routing each end separately tears its bends apart.
+  // Wires resting a free end on it ride along.
+  for (const w of State.schWires){
+    if (!w.a || !w.b || w.a.comp !== comp.id || w.b.comp !== comp.id) continue;
+    const pa = schPinPos(comp, w.a.pin, geo), pb = schPinPos(comp, w.b.pin, geo);
+    const pts = w.points; if (!pa || !pb || pts.length < 2) continue;
+    const dxa = pa.x - pts[0].x, dya = pa.y - pts[0].y;
+    const dxb = pb.x - pts[pts.length - 1].x, dyb = pb.y - pts[pts.length - 1].y;
+    if (Math.abs(dxa - dxb) > 0.01 || Math.abs(dya - dyb) > 0.01) continue;      // rotated/flipped → re-route below
+    schShiftWires([w], dxa, dya);
+  }
   for (const w of State.schWires){
     let touched = false;
     // branches hanging off this wire BEFORE it is re-routed (see the repair below)
@@ -1345,6 +1357,17 @@ function schUpdateWiresFor(comp){
     const diagonal = (pts) => pts.some((q, i) => i && Math.abs(q.x - pts[i-1].x) > 0.01 && Math.abs(q.y - pts[i-1].y) > 0.01);
     if (touched && w.points.length <= 3 && diagonal(w.points)){
       const A = w.points[0], B = w.points[w.points.length - 1];
+      // a T-branch (far end free, resting on another wire) steps over near ITS PIN instead of
+      // running along the pin's row to the host's column — that would lay the last leg on top of
+      // the host wire (and fake junction dots there)
+      const pinFirst = !!w.a && !w.b, pinLast = !w.a && !!w.b;
+      if (w.points.length === 2 && (pinFirst || pinLast) && Math.abs(A.x-B.x) > 0.01 && Math.abs(A.y-B.y) > 0.01){
+        const P = pinFirst ? A : B, F = pinFirst ? B : A;           // pin tip / free end
+        const dx = F.x - P.x, g = SCH_GRID;
+        const mx = Math.abs(dx) >= 2 * g ? P.x + Math.sign(dx) * g : F.x;
+        const mid = mx !== F.x ? [{ x: mx, y: P.y }, { x: mx, y: F.y }] : [{ x: P.x, y: F.y }];
+        w.points = pinFirst ? [A, ...mid, B] : [A, ...mid.reverse(), B];
+      } else
       w.points = (Math.abs(A.x-B.x) < 0.01 || Math.abs(A.y-B.y) < 0.01)
         ? [A, B] : [A, { x: B.x, y: A.y }, B];
     }
@@ -1374,7 +1397,7 @@ function schUpdateWiresFor(comp){
       // every branch (and the wire's own far-away corners) is untouched. Rebuilding from just the
       // two ends + junction points (below) throws those corners away and can re-route a long
       // wire across the sheet (a vertical run snapping to the far end's column).
-      if (orig.length >= 3 && movedKeys.length === 1){
+      if (orig.length >= 2 && movedKeys.length === 1){
         const alt = orig.map(q => ({ x: q.x, y: q.y }));
         const first = movedKeys[0] === "a";
         const pe = first ? 0 : alt.length - 1, ni = first ? 1 : alt.length - 2;
@@ -1456,7 +1479,7 @@ function schComputeBoxWires(lx, hx, ly, hy, sel){
     return (w.a && w.b) || pts.every(inside);
   });
   // A rigid shift would tear a T junction apart: a boxed wire whose free end sits on a wire that
-  // stays put (or that has a staying wire's free end on it) must NOT translate — it keeps being
+  // stays put must NOT translate (wires resting a free end on a moving wire simply ride along — see schShiftWires) — it keeps being
   // re-routed from its pins by schUpdateWiresFor, which holds the junction in place. Iterate
   // since dropping one wire can strand its neighbours.
   const freeEnds = (w) => [!w.a && w.points[0], !w.b && w.points[w.points.length - 1]].filter(Boolean);
@@ -1469,7 +1492,6 @@ function schComputeBoxWires(lx, hx, ly, hy, sel){
         if (o === w) continue;
         const oIn = inSet.has(o);
         if (!oIn && freeEnds(w).some(p => onPath(p, o))) return false;     // my free end rests on a fixed wire
-        if (!oIn && freeEnds(o).some(p => onPath(p, w))) return false;     // a fixed wire's free end rests on me
       }
       return true;
     });
@@ -1482,8 +1504,59 @@ function schMovingBoxWires(movableComps){
   const ids = new Set(movableComps.map(c => c.id));
   return schBoxWires().filter(w => [w.a, w.b].every(an => !an || ids.has(an.comp)));
 }
+/* free ends of wires NOT in `hosts` that rest on a hosts wire's path (T junctions onto them) —
+   found BEFORE the hosts move so they can ride along */
+function schFindRiders(hosts){
+  const set = new Set(hosts), out = [];
+  if (!set.size) return out;
+  for (const o of State.schWires){
+    if (set.has(o) || !o.points || o.points.length < 2) continue;
+    for (const [idx, free] of [[0, !o.a], [o.points.length - 1, !o.b]]){
+      if (!free) continue;
+      const p = o.points[idx];
+      let on = false;
+      for (const h of set){
+        for (let i = 0; i + 1 < h.points.length && !on; i++)
+          if (distToSeg(p.x, p.y, h.points[i], h.points[i+1]) <= 0.05) on = true;
+        if (on) break;
+      }
+      if (on) out.push({ w: o, idx });
+    }
+  }
+  return out;
+}
+/* move a rider's free end by (dx,dy), keeping its own wire at 90° (its neighbouring corner
+   follows along the shared axis; a pinned neighbour gets an elbow instead) */
+function schMoveRider(r, dx, dy){
+  const pts = r.w.points, last = pts.length - 1, q = pts[r.idx];
+  const nbIdx = r.idx === 0 ? 1 : last - 1, nb = pts[nbIdx];
+  const ox = q.x, oy = q.y;
+  q.x += dx; q.y += dy;
+  const nbPinned = (nbIdx === 0 && r.w.a) || (nbIdx === last && r.w.b);
+  if (nb && !nbPinned){
+    if (Math.abs(nb.y - oy) < 0.01) nb.y += dy;
+    else if (Math.abs(nb.x - ox) < 0.01) nb.x += dx;
+  }
+  const diag = (a, b) => Math.abs(a.x - b.x) > 0.01 && Math.abs(a.y - b.y) > 0.01;
+  if (pts.some((t, i) => i && diag(pts[i-1], t))){
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++){
+      const a = out[out.length - 1], b = pts[i];
+      if (diag(a, b)){
+        const prev = out.length > 1 ? schSegDir(out[out.length - 2], a) : null;
+        for (const t of schOrthoPath(a, b, prev)) out.push({ x: t.x, y: t.y });
+      } else out.push(b);
+    }
+    r.w.points = out;
+    if (r.idx !== 0) r.idx = out.length - 1;
+  }
+}
+/* translate wires rigidly; wires resting a free end on them ride along so no T junction tears */
 function schShiftWires(wires, dx, dy){
+  if (!dx && !dy) return;
+  const riders = schFindRiders(wires);
   for (const w of wires) for (const q of w.points){ q.x += dx; q.y += dy; }
+  for (const r of riders) schMoveRider(r, dx, dy);
 }
 
 /* ---------- junction dragging ----------
@@ -2949,7 +3022,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 58;
+const SCH_BUILD = 61;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
