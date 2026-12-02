@@ -1204,9 +1204,8 @@ function exportKiCadSch(mode){
     L.push('    (uuid ' + _uuid() + '))');
   }
   // hand-drawn schematic wires (manual arrangement only) — one KiCad wire per segment.
-  // A wire exports when BOTH ends are landed: anchored to a pin (w.a/w.b), or — for a
-  // T-junction branch — sitting on another same-net wire (schExportWires). Only truly dangling
-  // mid-air drafts skip.
+  // Every drawn wire exports (schExportWires), open-ended ones included — a stub with a free end
+  // is written as-is and carries its net label there (schPickLabelSpot prefers open ends).
   if (exportWires) for (const w of kiWires){
     const pts = w.points;
     for (let i=0; i+1 < pts.length; i++){

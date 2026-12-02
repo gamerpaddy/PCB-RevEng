@@ -430,7 +430,7 @@ function exportEasyEDASch(mode){
     if (net) flag(_eeSafe(net.name), SN(f.x), SN(f.y), (f.dir + 180) % 360, "port");
   }
 
-  // ----- hand-drawn wires (manual arrangement): both ends must be landed, as in the KiCad export -----
+  // ----- hand-drawn wires (manual arrangement): every drawn wire, open-ended ones included, as in the KiCad export -----
   const expWires = [];
   if (exportWires){
     for (const w of exWires){

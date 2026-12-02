@@ -36,7 +36,7 @@ Disabling javascript will stop this software from working completely.
 3. **Place parts** press C and click somewhere for a Quick menu, Hold shift while clicking for the Footprint selector.
 4. **Assign values, types, prefixes** etc. make your life easier later by putting in the effort now.
 5. **Create Nets** click on pins, edit parts in the inspector or draw wires, its up to you how you connect them.
-6. **Edit Schematic** The schematic can be found under the Schematic tab or by pressing F2, arrange the blocks and connect them. In the KiCad export a net the wires connect completely needs no label; a partially wired net gets one label per wired piece (on a wire corner or end) plus one on each pin no wire touches. Net labels you place yourself (N or right-click on a pin or a wire) are exported where you put them.
+6. **Edit Schematic** The schematic can be found under the Schematic tab or by pressing F2, arrange the blocks and connect them. In the KiCad export a net the wires connect completely needs no label; a partially wired net gets one label per wired piece (on an open wire end first, else a wire corner) plus one on each pin no wire touches. Net labels you place yourself (N or right-click on a pin or a wire) are exported where you put them.
 7. **Export** to your favourite EDA as long as it supports the file formats implemented, more to come.
 
 <img width="1386" height="889" alt="explorer_jNP3z7rzYP" src="https://github.com/user-attachments/assets/7d973c74-52e4-4b1d-af42-f2bc29969553" />

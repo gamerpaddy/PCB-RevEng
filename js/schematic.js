@@ -437,18 +437,16 @@ function schFreeDir(arms, prefs){
   return null;
 }
 
-/* every wire the schematic exports write out: BOTH ends landed — anchored to a pin, or a T-junction
-   branch sitting on another same-net wire. Only truly dangling mid-air drafts are left out. */
+/* every wire the schematic exports write out: everything drawn — INCLUDING wires with an open (free)
+   end, e.g. a stub off a pin that ends in a net label. Only wires with no length at all (every point
+   on one spot) are skipped, there is nothing to write for them. */
 function schExportWires(){
   const out = [];
   for (const w of State.schWires){
     const pts = w.points;
     if (!pts || pts.length < 2) continue;
-    const wn = schWireNet(w);
-    const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = schWireNet(x); return !xn || !wn || xn === wn; });
-    const aOn = !!w.a || !!schWireOnPoint(pts[0], w, sameNet);
-    const bOn = !!w.b || !!schWireOnPoint(pts[pts.length - 1], w, sameNet);
-    if (aOn && bOn) out.push(w);
+    if (!pts.some(p => Math.abs(p.x - pts[0].x) > 0.001 || Math.abs(p.y - pts[0].y) > 0.001)) continue;
+    out.push(w);
   }
   return out;
 }
@@ -462,7 +460,8 @@ function schExportWires(){
                               direction, y-up degrees): the MANUAL labels the user placed, plus an
                               auto label per wired run when it is really needed }.
    Rules: a net drawn as ONE connected run needs no label at all; a net in several pieces gets one
-   label per wired piece (at a wire corner, else a wire end — never on every pin) so KiCad still
+   label per wired piece (at an open wire end first, else a wire corner, else any wire end — never
+   on every pin) so KiCad still
    joins them by name; a piece the user already labelled by hand gets no auto label; bare pins that
    no wire touches keep their usual pin-tip label. */
 function schExportLabelPlan(wires, geo){
@@ -519,8 +518,12 @@ function schExportLabelPlan(wires, geo){
   return plan;
 }
 
-/* the best point on a wired run to hang an auto label: a wire CORNER first (two arms, room to spare),
-   else a wire end. T-junction points and crowded ends score worse. {x,y,dir} or null. */
+/* the best point on a wired run to hang an auto label. Priority:
+     1. an OPEN wire end (free end: not on a pin, nothing else lands on it) — a label there reads as the
+        name of the stub, and nothing is crowded;
+     2. a wire CORNER (two arms, room to spare);
+     3. any other end / point (anchored ends, T-junctions and crowded spots score worse).
+   Within a tier horizontal text beats vertical. {x,y,dir} or null. */
 function schPickLabelSpot(clWires, allWires, geo){
   let best = null;
   for (const w of clWires){
@@ -531,7 +534,9 @@ function schPickLabelSpot(clWires, allWires, geo){
       const dir = schFreeDir(arms);
       if (dir == null) continue;
       const end = j === 0 || j === pts.length - 1;
-      let score = arms.size * 10 + (end ? 1 : 0);
+      const anchored = j === 0 ? !!w.a : (j === pts.length - 1 && !!w.b);
+      const open = end && !anchored && !schWireOnPoint(p, w, allWires);
+      let score = open ? 0 : 100 + arms.size * 10 + (end ? 1 : 0);
       if (dir === 90 || dir === 270) score += 5;        // no horizontal room → vertical text, less nice
       if (!best || score < best.score) best = { x: p.x, y: p.y, dir, score };
     }
@@ -1106,6 +1111,9 @@ function schDrawNetLabels(ctx, comps, geo){
     const wired = new Set();
     for (const info of schConnectivity(comps, geo, true).values())
       for (const grp of info.groups) if (grp.length > 1) for (const q of grp) wired.add(q.key);
+    // what the exports write: pins whose wire run (even an open-ended stub) carries the net name
+    // by a label at the run — corner/open end — don't also get their own pin-tip label
+    const plan = State.schWires.length ? schExportLabelPlan(schExportWires(), geo) : null;
     ctx.fillStyle = "rgba(111,146,184,0.62)";
     for (const c of comps){
       const g = geo.get(c.id);
@@ -1114,6 +1122,7 @@ function schDrawNetLabels(ctx, comps, geo){
         const pin = c.pins[i];
         if (!pin.netId || manual.has(c.id + ":" + i)) continue;
         if (touching.has(pin.netId) || single.has(pin.netId) || wired.has(c.id + ":" + i)) continue;
+        if (plan && plan.skip.has(c.id + ":" + i)) continue;
         const net = getNet(pin.netId);
         if (!net || schIsPowerNet(net)) continue;
         const pg = g.pins[i]; if (!pg) continue;
@@ -1123,8 +1132,7 @@ function schDrawNetLabels(ctx, comps, geo){
     }
     // wired runs of a partially-wired net: ONE label per run at a wire corner/end (what the
     // exports write) instead of one on every pin — only where no manual label covers the run
-    if (State.schWires.length){
-      const plan = schExportLabelPlan(schExportWires(), geo);
+    if (plan){
       for (const f of plan.free){
         if (!f.auto) continue;
         const net = getNet(f.netId); if (!net) continue;
@@ -3569,7 +3577,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 71;
+const SCH_BUILD = 72;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
