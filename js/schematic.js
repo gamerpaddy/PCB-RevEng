@@ -201,6 +201,37 @@ function schBodyHalfExt(c, g){
   return { hw: swap ? bhy : bhx, hh: swap ? bhx : bhy };
 }
 
+/* the symbol's DRAWN extent in mm relative to its origin, in SCREEN axes (y down), after rotation +
+   flips: the body artwork plus every pin line out to its tip. This is "the part itself" — the click /
+   hover area of the editor — and the dotted selection outline is SCH_SEL_SCALE × it, about its centre.
+   Unlike schHalfExt (the looser layout grid cell) it hugs the picture. {x0,x1,y0,y1,cx,cy,hw,hh}. */
+const SCH_SEL_SCALE = 1.5;
+function schSymBounds(c, g){
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const acc = (x, y) => {
+    const r = schXf(c, x, y), sy = -r.y;                // symbol space is y-up, the sheet is y-down
+    if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x;
+    if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+  };
+  for (const str of (g.body || [])){
+    const b = schParseBody(str); if (!b) continue;
+    if (b.kind === "rect"){ acc(b.x1, b.y1); acc(b.x2, b.y2); acc(b.x1, b.y2); acc(b.x2, b.y1); }
+    else if (b.kind === "poly"){ for (const p of b.pts) acc(p[0], p[1]); }
+    else if (b.kind === "arc"){ acc(b.sx, b.sy); acc(b.mx, b.my); acc(b.ex, b.ey); }
+  }
+  for (const pg of (g.pins || [])){
+    if (!pg) continue;
+    const a = (pg.angle || 0) * Math.PI / 180;
+    acc(pg.x, pg.y);                                    // pin tip
+    acc(pg.x + Math.cos(a) * pg.len, pg.y + Math.sin(a) * pg.len);   // where the pin line meets the body
+  }
+  if (!isFinite(x0)){                                   // nothing drawn → fall back to the grid cell
+    const { hw, hh } = schHalfExt(c, g);
+    x0 = -hw; x1 = hw; y0 = -hh; y1 = hh;
+  }
+  return { x0, x1, y0, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hw: (x1 - x0) / 2, hh: (y1 - y0) / 2 };
+}
+
 /* power nets draw as fixed symbols (GND bar / supply arrow) instead of ratlines */
 function schIsPowerNet(net){
   return !!net && (net.protected || /^(gnd|agnd|dgnd|vss|vee|vcc|vdd|vbat|[+-]?\d+(\.\d+)?v\d*)$/i.test(net.name));
@@ -1508,7 +1539,9 @@ function schHealAnchoredWires(){
   if (!wires || !wires.length) return false;
   const geo = Sch.geo();
   const stale = new Set();
+  let revived = false;
   for (const w of wires){
+    if (w.points && w.points.length < 2 && schReviveWire(w, geo)) revived = true;   // collapsed 1-point wire between two pins
     const pts = w.points; if (!pts || pts.length < 2) continue;
     for (const key of ["a", "b"]){
       const an = w[key];
@@ -1520,7 +1553,7 @@ function schHealAnchoredWires(){
     }
   }
   for (const id of stale){ const c = getComp(id); if (c) schUpdateWiresFor(c); }
-  return stale.size > 0;
+  return stale.size > 0 || revived;
 }
 
 function schUpdateWiresFor(comp, movingIds){
@@ -1541,6 +1574,7 @@ function schUpdateWiresFor(comp, movingIds){
   }
   for (const w of State.schWires){
     let touched = false;
+    if (w.points && w.points.length < 2) schReviveWire(w, geo);   // an old collapsed 1-point wire gets its geometry back
     // branches hanging off this wire BEFORE it is re-routed (see the repair below)
     let junctions = null, orig = null, movedKeys = [], hd = null;
     for (const key of ["a", "b"]){
@@ -1697,12 +1731,37 @@ function schUpdateWiresFor(comp, movingIds){
   }
 }
 
+/* a wire whose every point ended up on ONE spot (its two pins were pushed together) keeps TWO
+   coincident points instead of collapsing to a single one: a one-point wire has no end left to
+   follow its pins when they part again — it stayed anchored (net "complete": green wire, no
+   ratline) but was invisible and never stretched. Two points follow the moving pin like any wire. */
+function schKeepTwoPoints(out){
+  const p = out[0];
+  return [{ x: p.x, y: p.y }, { x: p.x, y: p.y }];
+}
+
+/* repair for projects that already hold such a collapsed wire: a wire anchored at BOTH ends but
+   with fewer than two points is re-drawn between its two pin tips (clean 90° route). True if it
+   was revived. */
+function schReviveWire(w, geo){
+  if (!w || !w.a || !w.b || !w.points || w.points.length >= 2) return false;
+  const ca = getComp(w.a.comp), cb = getComp(w.b.comp);
+  const pa = ca && schPinPos(ca, w.a.pin, geo), pb = cb && schPinPos(cb, w.b.pin, geo);
+  if (!pa || !pb) return false;
+  const pts = [{ x: pa.x, y: pa.y }];
+  for (const q of schOrthoPath(pa, pb, null)) pts.push({ x: q.x, y: q.y });
+  if (pts.length < 2) pts.push({ x: pb.x, y: pb.y });
+  w.points = pts;
+  return true;
+}
+
 /* like schCleanPoints (drop zero-length steps, merge collinear runs) but a vertex that is a
    required pass-through point — or the tip of a back-track spur that reaches one — is kept,
    so a rebuilt wire never "straightens away" the junction it was routed through */
 function schCleanThrough(pts, keep){
   const eps = 0.001, same = (p, q) => Math.abs(p.x - q.x) < eps && Math.abs(p.y - q.y) < eps;
   const out = pts.filter((p, i) => !i || !same(p, pts[i-1]));
+  if (out.length < 2 && pts.length >= 2) return schKeepTwoPoints(out);   // never collapse to a pointless 1-point wire
   for (let i = 1; i + 1 < out.length; ){
     const a = out[i-1], b = out[i], c = out[i+1];
     const abH = Math.abs(a.y - b.y) < eps, bcH = Math.abs(b.y - c.y) < eps;
@@ -2340,9 +2399,9 @@ function schDrawSymbol(ctx, c, g){
   // Vertical (90/270) 2-pin parts have their pins — and net labels — sticking out of
   // the top/bottom, so the texts move BESIDE the body (ref left, value right) to keep
   // clear of the pin labels.
-  // hw/hh = the grid box — still what the lock badge + selection rect key off (they must
-  // match schHitComp's hit area). Passive LABELS instead key off the DRAWN body below:
-  // the grid box leaves them floating ~2mm off a thin resistor and colliding with the
+  // hw/hh = the grid box (layout cell). The click area + the dotted selection outline / lock badge key
+  // off the symbol's drawn extent instead (schSymBounds, below). Passive LABELS key off the DRAWN
+  // body: the grid box leaves them floating ~2mm off a thin resistor and colliding with the
   // neighbour's texts.
   const { hw, hh } = schHalfExt(c, g);
   const be = g.isBox ? null : schBodyHalfExt(c, g);
@@ -2385,11 +2444,14 @@ function schDrawSymbol(ctx, c, g){
 
   // move-lock badge: a small padlock at the symbol's top-left so a locked part is
   // visible at a glance (mirrors the 🔒 in the inspector title)
+  const sb = schSymBounds(c, g);                       // the symbol itself …
+  const sel = { x0: sb.cx - sb.hw * SCH_SEL_SCALE, x1: sb.cx + sb.hw * SCH_SEL_SCALE,      // … and the dotted
+                y0: sb.cy - sb.hh * SCH_SEL_SCALE, y1: sb.cy + sb.hh * SCH_SEL_SCALE };    // selection outline: 1.5× it
   if (compSchMoveLocked(c) && s > 2.5){
     ctx.font = (1.6 * s) + "px sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "bottom";
-    ctx.fillText("🔒", X - (hw + 0.4) * s, Y - (hh + 0.4) * s);
+    ctx.fillText("🔒", X + (sel.x0 - 0.4) * s, Y + (sel.y0 - 0.4) * s);
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
   }
@@ -2401,7 +2463,7 @@ function schDrawSymbol(ctx, c, g){
     ctx.strokeStyle = selected ? "#4da3ff" : "rgba(77,163,255,0.45)";
     ctx.lineWidth = selected ? 1.6 : 1.2;
     ctx.setLineDash([5, 4]);
-    ctx.strokeRect(X - (hw + 3) * s, Y - (hh + 3) * s, (hw + 3) * 2 * s, (hh + 3) * 2 * s);
+    ctx.strokeRect(X + sel.x0 * s, Y + sel.y0 * s, (sel.x1 - sel.x0) * s, (sel.y1 - sel.y0) * s);
     ctx.restore();
   }
 }
@@ -2413,18 +2475,21 @@ Sch.hit = (mx, my) => {
     const c = State.components[i];
     const g = geo.get(c.id);
     if (!g || typeof c.schX !== "number") continue;
-    const { hw, hh } = schHalfExt(c, g);
-    if (Math.abs(mx - c.schX) <= hw + 1 && Math.abs(my - c.schY) <= hh + 1) return c;
+    // the click / hover area is the symbol itself (body + pins to their tips) — only a hair of slack
+    // so a hairline stays grabbable when zoomed far out; the dotted selection outline is larger
+    const b = schSymBounds(c, g), tol = 3 / Sch.zoom;
+    if (mx >= c.schX + b.x0 - tol && mx <= c.schX + b.x1 + tol &&
+        my >= c.schY + b.y0 - tol && my <= c.schY + b.y1 + tol) return c;
   }
   return null;
 };
 
-/* true when (mx,my) mm lands on a component's actual body (no margin) — used to let a
-   wire routed under a part's bounding box still be picked when clicking off the body */
+/* true when (mx,my) mm lands on a component's drawn BODY (no pin stubs, no margin) — used to let a
+   wire routed over a part's pin stubs / bounding box still be picked when clicking off the body */
 function schPtInBody(c, mx, my){
   const g = Sch.geo().get(c.id);
   if (!g) return false;
-  const { hw, hh } = schHalfExt(c, g);
+  const { hw, hh } = schBodyHalfExt(c, g);
   return Math.abs(mx - c.schX) <= hw && Math.abs(my - c.schY) <= hh;
 }
 
@@ -2433,8 +2498,10 @@ Sch.rotate = (c) => {
   if (!c) return;
   if (compSchMoveLocked(c)){ UI.toast(c.ref + " symbol is locked 🔒"); return; }
   pushUndo("rotate schematic symbol");
+  const touch = schTouchingPairs([c]);
   c.schRot = (schRotOf(c) + 90) % 360;
   schUpdateWiresFor(c);
+  if (touch.length) schSpawnTouchWires(touch);      // contact-joined pins rotated apart → wire instead of a ratline
   schWarnForeignPinWires([c]);
   Sch.render();
 };
@@ -2444,8 +2511,10 @@ Sch.flip = (c, vert) => {
   if (!c) return;
   if (compSchMoveLocked(c)){ UI.toast(c.ref + " symbol is locked 🔒"); return; }
   pushUndo("flip schematic symbol");
+  const touch = schTouchingPairs([c]);
   schFlipComp(c, vert);
   schUpdateWiresFor(c);
+  if (touch.length) schSpawnTouchWires(touch);
   schWarnForeignPinWires([c]);
   Sch.render();
 };
@@ -2466,6 +2535,7 @@ Sch.rotateGroup = (list) => {
   const movable = list.filter(c => !compSchMoveLocked(c));
   if (!movable.length) return false;
   pushUndo("rotate schematic selection");
+  const touch = schTouchingPairs(movable);
   const { cx, cy } = schGroupCentre(list);
   for (const c of movable){
     const dx = c.schX - cx, dy = c.schY - cy;
@@ -2474,6 +2544,7 @@ Sch.rotateGroup = (list) => {
     c.schRot = (schRotOf(c) + 90) % 360;
     schUpdateWiresFor(c);
   }
+  if (touch.length) schSpawnTouchWires(touch);
   schWarnForeignPinWires(movable);
   Sch.render();
   return true;
@@ -2487,6 +2558,7 @@ Sch.flipGroup = (list, vert) => {
   const movable = list.filter(c => !compSchMoveLocked(c));
   if (!movable.length) return false;
   pushUndo("flip schematic selection");
+  const touch = schTouchingPairs(movable);
   const { cx, cy } = schGroupCentre(list);
   for (const c of movable){
     if (vert) c.schY = schSnap(2*cy - c.schY);
@@ -2494,6 +2566,7 @@ Sch.flipGroup = (list, vert) => {
     schFlipComp(c, vert);
     schUpdateWiresFor(c);
   }
+  if (touch.length) schSpawnTouchWires(touch);
   schWarnForeignPinWires(movable);
   Sch.render();
   return true;
@@ -2630,6 +2703,7 @@ Sch.editLabel = (lab) => {
 function schCleanPoints(pts){
   const eps = 0.001;
   const out = pts.filter((p, i) => !i || Math.abs(p.x - pts[i-1].x) > eps || Math.abs(p.y - pts[i-1].y) > eps);
+  if (out.length < 2 && pts.length >= 2) return schKeepTwoPoints(out);   // never collapse to a pointless 1-point wire
   for (let i = 1; i + 1 < out.length; ){
     const a = out[i-1], b = out[i], c = out[i+1];
     const abH = Math.abs(a.y - b.y) < eps, bcH = Math.abs(b.y - c.y) < eps;
@@ -2852,7 +2926,7 @@ Sch.onMove = (p, e) => {
       const dx = nx - d.cx, dy = ny - d.cy;
       if (!dx && !dy) return;
       const movable = Sch.boxSel.filter(c => !compSchMoveLocked(c));
-      if (!d.armed){ pushUndo("move schematic selection"); d.armed = true; d.vctx = schCtxForBox(movable); }
+      if (!d.armed){ pushUndo("move schematic selection"); d.armed = true; d.vctx = schCtxForBox(movable); d.touchPairs = schTouchingPairs(movable); }
       d.moved = true; d.cx = nx; d.cy = ny;
       for (const c of movable){ c.schX += dx; c.schY += dy; }
       if (d.vctx){ schApplyShift(d.vctx, dx, dy); schBoxRectShift(dx, dy); }
@@ -2975,6 +3049,7 @@ Sch.nudgeSelection = (dx, dy) => {
   if (!Sch._nudgeAt || now - Sch._nudgeAt > 1500) pushUndo("move schematic selection");
   Sch._nudgeAt = now;
   const lead = movable[0], bx = lead.schX, by = lead.schY;
+  const touch = schTouchingPairs(movable);                            // pins joined by contact right now
   for (const c of movable){
     c.schX = schSnap(c.schX + dx * SCH_GRID);
     c.schY = schSnap(c.schY + dy * SCH_GRID);
@@ -2985,6 +3060,7 @@ Sch.nudgeSelection = (dx, dy) => {
     if (Sch.boxSel.length) schShiftWires(schMovingBoxWires(movable), lead.schX - bx, lead.schY - by);
     const mids = new Set(movable.map(c => c.id)); for (const c of movable) schUpdateWiresFor(c, mids);
   }
+  if (touch.length) schSpawnTouchWires(touch);                        // pulled apart → a wire keeps them connected
   schWarnForeignPinWires(movable);
   Sch.render();
   return true;
@@ -3369,6 +3445,7 @@ Sch.wire = () => {
     }
     if (d.kind === "wiregroup"){
       if (d.vctx) schTidyWires(d.vctx.touched());
+      if (d.moved && d.touchPairs && d.touchPairs.length) schSpawnTouchWires(d.touchPairs);   // pulled apart → wire, not a ratline
       if (d.moved) schWarnForeignPinWires(Sch.boxSel.filter(c => !compSchMoveLocked(c)));
       Sch.render();
       return;
@@ -3577,7 +3654,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 72;
+const SCH_BUILD = 74;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");

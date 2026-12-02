@@ -98,10 +98,12 @@ const AlignObj = {
     if (ts.length < 2){ UI.toast("Box-select at least 2 symbols first"); return false; }
     const next = AlignObj.solve(ts.map(c => ({ x: c.schX, y: c.schY })), mode, line);
     pushUndo("align schematic symbols");
+    const touch = typeof schTouchingPairs === "function" ? schTouchingPairs(ts) : [];   // contact-joined pins right now
     ts.forEach((c, i) => {
       c.schX = schSnap(next[i].x); c.schY = schSnap(next[i].y);   // symbols live on the sheet grid
       schUpdateWiresFor(c);
     });
+    if (touch.length) schSpawnTouchWires(touch);                  // aligned apart → a wire keeps them connected
     schWarnForeignPinWires(ts);
     Sch.render();
     UI.toast("Aligned " + ts.length + " symbols" +
