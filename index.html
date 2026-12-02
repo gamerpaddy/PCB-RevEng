@@ -161,7 +161,7 @@
       <button id="sch-arrange-go" title="Re-place every symbol with the chosen auto-arrangement (undoable)">Apply</button>
       <button id="sch-fit" title="Zoom to fit all symbols">Fit</button>
       <button id="sch-wire" title="Draw schematic wires  [W] — start on a pin, click corners (snapped to 90°), end on a pin of the same net. Green = net fully wired, red = dangling / incomplete. R flips H/V-first while drawing. Esc exits.">Wire</button>
-      <label class="sch-chk" title="Show every connected pin's net name sticking out of the pin (faint). N pins a movable label to the hovered pin instead."><input type="checkbox" id="sch-autolabels" checked> Net labels</label>
+      <label class="sch-chk" title="Show every connected pin's net name sticking out of the pin (faint). N pins a movable label to the hovered pin or wire instead (manual labels are exported)."><input type="checkbox" id="sch-autolabels" checked> Net labels</label>
       <button id="sch-export" title="Export the schematic (.kicad_sch) using this arrangement">Export…</button>
       <span class="panel-hint" style="margin-left:12px">Drag symbols (drag empty = box select) · R rotate · X/Y flip · W wires · N net label · Shift-click = show on board · F1–F3 switch tabs. Saved with the project (“Manual” in the export dialog).</span>
     </div>
@@ -962,9 +962,9 @@
 <script src="js/alignobj.js?v=1"></script>
 <script src="js/keymap.js?v=70"></script>
 <script src="js/resolver.js?v=49"></script>
-<script src="js/netlist.js?v=89"></script>
+<script src="js/netlist.js?v=91"></script>
 <script src="js/eagle.js?v=4"></script>
-<script src="js/easyeda.js?v=11"></script>
+<script src="js/easyeda.js?v=12"></script>
 <script src="js/gencad.js?v=5"></script>
 <script src="js/gerber.js?v=1"></script>
 <script src="js/ui/core.js?v=112"></script>
@@ -979,7 +979,7 @@
 <script src="js/fpdialog.js?v=72"></script>
 
 <script src="js/quickadd.js?v=22"></script>
-<script src="js/schematic.js?v=67"></script>
+<script src="js/schematic.js?v=68"></script>
 <script src="js/boards.js?v=16"></script>
 <script src="js/netstab.js?v=5"></script>
 <script src="js/projects.js?v=9"></script>

@@ -10,7 +10,8 @@
    schematic wires (State.schWires) that must START on a pin, may only END on a pin of
    the same net, and colour green (fully connected net) / red (dangling or incomplete).
    Net labels: auto labels stick out of every connected pin (toolbar checkbox), and N
-   pins a movable label object (State.schLabels) to the hovered pin.
+   pins a movable label object (State.schLabels) to the hovered pin — or to the hovered
+   wire (right-click a wire → Add net label here). Manual labels are written to the exports.
    Everything reads State live, so the tab is always in sync with the board editor. */
 "use strict";
 
@@ -280,9 +281,10 @@ function schConnectedWires(w){
    Map netId -> {groups:[[{key,x,y}]...], complete}; complete = all pins in ONE group
    (single-pin nets count complete). Ratlines are drawn BETWEEN the groups so the
    missing links are visible; a wire colours green only when its net is complete. */
-function schConnectivity(comps, geo, ignoreLabels){
+function schConnectivity(comps, geo, ignoreLabels, onlyWires){
   geo = geo || Sch.geo();
   comps = comps || State.components.filter(c => geo.has(c.id) && typeof c.schX === "number");
+  const allWires = onlyWires || State.schWires;      // the exporters pass just the wires they write out
   const pinsByNet = new Map();                  // netId -> [{key,x,y}]
   for (const c of comps){
     if (typeof c.schX !== "number") continue;
@@ -294,7 +296,14 @@ function schConnectivity(comps, geo, ignoreLabels){
       a.push({ key: c.id + ":" + i, x: p.x, y: p.y });
     }
   }
-  const labelled = new Set(State.schLabels.map(l => l.comp + ":" + l.pin));
+  // manual labels: pin-anchored ones tag a pin, wire-anchored ones tag a whole wire
+  const labelled = new Set();                   // "comp:pin" keys
+  const wireLabelled = new Set();               // wire ids
+  for (const l of State.schLabels){
+    if (l.wire == null){ labelled.add(l.comp + ":" + l.pin); continue; }
+    const an = schLabelAnchor(l, geo);
+    if (an && an.w) wireLabelled.add(an.w.id);
+  }
   const out = new Map();
   for (const [nid, pins] of pinsByNet){
     const idx = new Map(); const par = [];
@@ -312,26 +321,38 @@ function schConnectivity(comps, geo, ignoreLabels){
     // "complete" only when wires/contact truly join it, NOT when manual labels bridge it
     // (those labels are never exported, so a label-only net would electrically split in
     // KiCad if its pin labels were stripped as "already wired").
+    let busN = null;
+    const bus = () => (busN == null ? (busN = node("lbl:" + nid)) : busN);
     if (!ignoreLabels){
-      let busN = null;
       for (let i = 0; i < pins.length; i++)
-        if (labelled.has(pins[i].key)){ if (busN == null) busN = node("lbl:" + nid); union(pinNodes[i], busN); }
+        if (labelled.has(pins[i].key)) union(pinNodes[i], bus());
     }
     // drawn wires (anchored ends + wire→wire T junctions). A wire's effective net is
     // re-derived from its anchors so a wire drawn while its pin was net-less still counts.
-    const wires = State.schWires.filter(w => schWireNet(w) === nid);
+    const wires = allWires.filter(w => schWireNet(w) === nid);
+    const wireNodes = [];
     for (const w of wires){
       const wn = node("w:" + w.id);
+      wireNodes.push([w, wn]);
       const ends = [[w.a, w.points[0]], [w.b, w.points[w.points.length - 1]]];
       for (const [an, p] of ends){
         if (an){ const t = idx.get(an.comp + ":" + an.pin); if (t != null) union(wn, t); }
         else { const hit = schWireOnPoint(p, w, wires); if (hit) union(wn, node("w:" + hit.id)); }
       }
     }
+    // a label sitting ON a wire names that wire's whole run (and so joins it to every other labelled part of the net)
+    if (!ignoreLabels)
+      for (const [w, wn] of wireNodes) if (wireLabelled.has(w.id)) union(wn, bus());
     const groups = new Map();
     for (let i = 0; i < pins.length; i++){ const r = find(pinNodes[i]); let g = groups.get(r); if (!g) groups.set(r, g = []); g.push(pins[i]); }
     const arr = [...groups.values()];
-    out.set(nid, { groups: arr, complete: arr.length <= 1 });
+    // clusters = the same joins but carrying their WIRES too (a wire run with no pin of its own is
+    // a cluster of its own) — what the exporters need to decide where a net label is really required
+    const cl = new Map();
+    const clOf = (r) => { let c = cl.get(r); if (!c) cl.set(r, c = { pins: [], wires: [] }); return c; };
+    for (let i = 0; i < pins.length; i++) clOf(find(pinNodes[i])).pins.push(pins[i]);
+    for (const [w, wn] of wireNodes) clOf(find(wn)).wires.push(w);
+    out.set(nid, { groups: arr, complete: arr.length <= 1, clusters: [...cl.values()] });
   }
   return out;
 }
@@ -343,6 +364,180 @@ function schNetStatus(){
   // connect it, not when manual (never-exported) net labels are the only thing joining it
   for (const [nid, info] of schConnectivity(null, Sch.geo(), true)) stat.set(nid, { complete: info.complete });
   return stat;
+}
+
+/* ---------- manual label anchors ----------
+   A manual net label (State.schLabels) hangs off one of two things:
+     · a PIN   {comp, pin, dx, dy}              — anchor = the pin tip
+     · a WIRE  {wire:<id>, x, y, dx, dy}        — anchor = the point of that wire nearest (x,y)
+   (dx,dy) is where the label TEXT sits relative to the anchor (mm). Wire labels store the spot
+   they were dropped on and re-project onto the wire's CURRENT geometry every time, so they ride
+   along when the wire is dragged / rerouted; if the stored id is gone (a segment delete re-creates
+   the wire fragments) any wire still passing through the spot adopts the label.
+   Returns {x, y, netId, w?, comp?} (schematic mm) or null when the anchor no longer exists. */
+function schLabelAnchor(lab, geo){
+  if (!lab) return null;
+  if (lab.wire != null){
+    let w = State.schWires.find(x => x.id === lab.wire);
+    if (!w) w = schWireOnPoint({ x: lab.x, y: lab.y }, null, State.schWires);
+    if (!w || !w.points || w.points.length < 2) return null;
+    let best = null;
+    for (let i = 0; i + 1 < w.points.length; i++){
+      const pr = projectOnSeg(lab.x, lab.y, w.points[i], w.points[i+1]);
+      if (!best || pr.d < best.d - 1e-6) best = pr;
+    }
+    return { x: best.x, y: best.y, netId: schWireNet(w), w };
+  }
+  const c = getComp(lab.comp);
+  if (!c || !c.pins[lab.pin]) return null;
+  const p = schPinPos(c, lab.pin, geo);
+  return p ? { x: p.x, y: p.y, netId: c.pins[lab.pin].netId || null, comp: c } : null;
+}
+
+/* the direction (KiCad/y-up degrees: 0 right · 90 up · 180 left · 270 down) a label's text runs in,
+   read off where the user parked it relative to its anchor; `fallback` when it sits right on it */
+function schLabelDir(lab, fallback){
+  const dx = lab.dx || 0, dy = lab.dy || 0;
+  if (Math.hypot(dx, dy) < 0.5) return fallback;
+  return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 0 : 180) : (dy < 0 ? 90 : 270);
+}
+
+/* ---------- label placement on wires + what the exporters write ----------
+   direction (y-up degrees, snapped to the 4 axes) from point `a` toward `b` (schematic y is DOWN) */
+function schArmDir(a, b){
+  const dx = b.x - a.x, dy = b.y - a.y;
+  return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 0 : 180) : (dy < 0 ? 90 : 270);
+}
+
+/* the directions copper already leaves point `p` in: every wire run ending/passing there, plus the
+   pin stub when a wire end is anchored to a pin tip. A label's text must run a different way. */
+function schArmsAt(p, wires, geo){
+  const arms = new Set();
+  const near = (a, b) => Math.abs(a.x - b.x) < 0.02 && Math.abs(a.y - b.y) < 0.02;
+  for (const w of wires){
+    const pts = w.points; if (!pts || pts.length < 2) continue;
+    for (let i = 0; i + 1 < pts.length; i++){
+      const a = pts[i], b = pts[i+1];
+      if (near(a, b)) continue;
+      if (near(p, a)) arms.add(schArmDir(a, b));
+      else if (near(p, b)) arms.add(schArmDir(b, a));
+      else if (distToSeg(p.x, p.y, a, b) <= 0.02){ arms.add(schArmDir(p, a)); arms.add(schArmDir(p, b)); }
+    }
+    for (const [an, q] of [[w.a, pts[0]], [w.b, pts[pts.length - 1]]]){
+      if (!an || !near(p, q)) continue;
+      const c = getComp(an.comp), g = c && (geo || Sch.geo()).get(c.id), pg = g && g.pins[an.pin];
+      if (pg) arms.add(schPinEffAngle(c, pg));          // the stub leads toward the body
+    }
+  }
+  return arms;
+}
+
+/* first direction of `prefs` not in `arms` (horizontal text reads best, so right/left go first) */
+function schFreeDir(arms, prefs){
+  for (const d of (prefs || [0, 180, 90, 270])) if (!arms.has(d)) return d;
+  return null;
+}
+
+/* every wire the schematic exports write out: BOTH ends landed — anchored to a pin, or a T-junction
+   branch sitting on another same-net wire. Only truly dangling mid-air drafts are left out. */
+function schExportWires(){
+  const out = [];
+  for (const w of State.schWires){
+    const pts = w.points;
+    if (!pts || pts.length < 2) continue;
+    const wn = schWireNet(w);
+    const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = schWireNet(x); return !xn || !wn || xn === wn; });
+    const aOn = !!w.a || !!schWireOnPoint(pts[0], w, sameNet);
+    const bOn = !!w.b || !!schWireOnPoint(pts[pts.length - 1], w, sameNet);
+    if (aOn && bOn) out.push(w);
+  }
+  return out;
+}
+
+/* WHERE the net-name labels of a schematic export go (manual arrangement) — shared by the KiCad and
+   EasyEDA exporters and the editor's faint auto labels, so what you see is what gets written.
+   `wires` = the exported wires (schExportWires()). Returns
+     { skip: Set("comp:pin")  pins whose own pin-tip label is NOT written (their wire run or a
+                              manual label already carries the net),
+       free: [{netId,x,y,dir,auto,lab?}]  labels written at a point (schematic mm; dir = text
+                              direction, y-up degrees): the MANUAL labels the user placed, plus an
+                              auto label per wired run when it is really needed }.
+   Rules: a net drawn as ONE connected run needs no label at all; a net in several pieces gets one
+   label per wired piece (at a wire corner, else a wire end — never on every pin) so KiCad still
+   joins them by name; a piece the user already labelled by hand gets no auto label; bare pins that
+   no wire touches keep their usual pin-tip label. */
+function schExportLabelPlan(wires, geo){
+  geo = geo || Sch.geo();
+  const plan = { skip: new Set(), free: [] };
+  const inSet = new Set(wires);
+  const placed = (c) => geo.has(c.id) && typeof c.schX === "number";
+  const comps = State.components.filter(placed);
+  const conn = wires.length ? schConnectivity(comps, geo, true, wires) : new Map();
+
+  // manual labels, resolved to their anchors (a wire label on a wire that isn't written is dropped)
+  const manual = [];
+  for (const lab of State.schLabels){
+    const an = schLabelAnchor(lab, geo);
+    if (!an || !an.netId) continue;
+    const net = getNet(an.netId);
+    if (!net || schIsPowerNet(net)) continue;           // power nets export as power symbols
+    if (lab.wire != null && !(an.w && inSet.has(an.w))) continue;
+    manual.push({ lab, an });
+  }
+
+  // pins of the page that have no schematic position yet count as pieces of their own
+  const unplaced = new Map();
+  for (const c of State.components) if (!placed(c))
+    for (const p of c.pins) if (p.netId && !p.nc) unplaced.set(p.netId, (unplaced.get(p.netId) || 0) + 1);
+
+  for (const [nid, info] of conn){
+    const clusters = info.clusters.filter(cl => cl.pins.length);
+    const needsNames = clusters.length + (unplaced.get(nid) || 0) > 1;
+    for (const cl of clusters){
+      if (!cl.wires.length) continue;                   // bare pins keep their pin-tip labels
+      for (const q of cl.pins) plan.skip.add(q.key);
+      const keys = new Set(cl.pins.map(q => q.key));
+      const named = manual.some(m => m.an.netId === nid &&
+        (m.lab.wire == null ? keys.has(m.lab.comp + ":" + m.lab.pin) : cl.wires.includes(m.an.w)));
+      if (!needsNames || named) continue;
+      const spot = schPickLabelSpot(cl.wires, wires, geo);
+      if (spot) plan.free.push({ netId: nid, x: spot.x, y: spot.y, dir: spot.dir, auto: true });
+    }
+  }
+
+  for (const m of manual){
+    const { lab, an } = m;
+    let fallback = 0;
+    if (lab.wire == null){
+      plan.skip.add(lab.comp + ":" + lab.pin);          // the manual label replaces the pin's own label
+      const g = geo.get(an.comp.id), pg = g && g.pins[lab.pin];
+      if (pg) fallback = (schPinEffAngle(an.comp, pg) + 180) % 360;
+    } else {
+      fallback = schFreeDir(schArmsAt(an, wires, geo)) || 0;
+    }
+    plan.free.push({ netId: an.netId, x: an.x, y: an.y, dir: schLabelDir(lab, fallback), auto: false, lab });
+  }
+  return plan;
+}
+
+/* the best point on a wired run to hang an auto label: a wire CORNER first (two arms, room to spare),
+   else a wire end. T-junction points and crowded ends score worse. {x,y,dir} or null. */
+function schPickLabelSpot(clWires, allWires, geo){
+  let best = null;
+  for (const w of clWires){
+    const pts = w.points;
+    for (let j = 0; j < pts.length; j++){
+      const p = pts[j];
+      const arms = schArmsAt(p, allWires, geo);
+      const dir = schFreeDir(arms);
+      if (dir == null) continue;
+      const end = j === 0 || j === pts.length - 1;
+      let score = arms.size * 10 + (end ? 1 : 0);
+      if (dir === 90 || dir === 270) score += 5;        // no horizontal room → vertical text, less nice
+      if (!best || score < best.score) best = { x: p.x, y: p.y, dir, score };
+    }
+  }
+  return best;
 }
 
 /* nets whose (2+) pins ALL sit stacked on one point — they're connected by contact,
@@ -650,9 +845,12 @@ Sch.render = () => {
     schHealAnchoredWires();
   }
 
-  // drop labels whose component/pin no longer exists (part deleted on the board)
+  // drop labels whose component/pin (or wire) no longer exists (part deleted on the board, wire removed)
   if (State.schLabels.length){
-    const ok = (l) => { const c = getComp(l.comp); return c && c.pins[l.pin]; };
+    const ok = (l) => {
+      if (l.wire != null) return !!schLabelAnchor(l, geo);
+      const c = getComp(l.comp); return c && c.pins[l.pin];
+    };
     if (State.schLabels.some(l => !ok(l))) State.schLabels = State.schLabels.filter(ok);
     if (Sch.selLabel && !State.schLabels.includes(Sch.selLabel)) Sch.selLabel = null;
   }
@@ -893,7 +1091,7 @@ function schDrawNetLabels(ctx, comps, geo){
   if (s <= 2.2) return;
   const fpx = Math.max(8, 1.15 * s);
   ctx.font = fpx + "px sans-serif";
-  const manual = new Set(State.schLabels.map(l => l.comp + ":" + l.pin));
+  const manual = new Set(State.schLabels.filter(l => l.wire == null).map(l => l.comp + ":" + l.pin));
   const auto = schAutoLabelsOn();
 
   // auto labels — a net whose pins all sit stacked on one point is connected by
@@ -922,14 +1120,22 @@ function schDrawNetLabels(ctx, comps, geo){
         schLabelText(ctx, net.name, schX2S(p.x), schY2S(p.y), schPinEffAngle(c, pg), s, false);
       }
     }
+    // wired runs of a partially-wired net: ONE label per run at a wire corner/end (what the
+    // exports write) instead of one on every pin — only where no manual label covers the run
+    if (State.schWires.length){
+      const plan = schExportLabelPlan(schExportWires(), geo);
+      for (const f of plan.free){
+        if (!f.auto) continue;
+        const net = getNet(f.netId); if (!net) continue;
+        schLabelText(ctx, net.name, schX2S(f.x), schY2S(f.y), (f.dir + 180) % 360, s, false);
+      }
+    }
   }
 
-  // manual labels
+  // manual labels (on a pin tip, or on a wire)
   for (const lab of State.schLabels){
-    const c = getComp(lab.comp);
-    if (!c || typeof c.schX !== "number") continue;
-    const p = schPinPos(c, lab.pin, geo); if (!p) continue;
-    const net = c.pins[lab.pin] && c.pins[lab.pin].netId ? getNet(c.pins[lab.pin].netId) : null;
+    const p = schLabelAnchor(lab, geo); if (!p) continue;
+    const net = p.netId ? getNet(p.netId) : null;
     const text = net ? net.name : "(no net)";
     const X = schX2S(p.x + lab.dx), Y = schY2S(p.y + lab.dy);
     const wpx = ctx.measureText(text).width;
@@ -2296,6 +2502,31 @@ Sch.addLabel = (comp, pin) => {
   return lab;
 };
 
+/* add (or select) a manual net label sitting ON a wire, at `pt` (mm, on the wire) — the label
+   names that wire's net and is exported as a label right there */
+Sch.addWireLabel = (w, pt) => {
+  if (!w || !w.points || w.points.length < 2 || !pt) return null;
+  const nid = schWireNet(w);
+  if (!nid){ UI.toast("That wire has no net yet — connect it to a pin that has a net first"); return null; }
+  // an existing label on this wire right at that spot → just select it
+  const here = State.schLabels.find(l => {
+    if (l.wire == null) return false;
+    const an = schLabelAnchor(l); return an && an.w === w && Math.hypot(an.x - pt.x, an.y - pt.y) < 0.6;
+  });
+  if (here){ Sch.selLabel = here; Sch.render(); return here; }
+  // text goes where the copper isn't: right first (reads best), then above, below, left
+  const dir = schFreeDir(schArmsAt(pt, State.schWires, Sch.geo()), [0, 90, 270, 180]);
+  const dx = Math.round(Math.cos((dir || 0) * Math.PI/180)) * 1.6;
+  const dy = -Math.round(Math.sin((dir || 0) * Math.PI/180)) * 1.6;   // schematic y is down
+  pushUndo("add net label");
+  const lab = { id: nextId(), wire: w.id, x: pt.x, y: pt.y, dx, dy };
+  State.schLabels.push(lab);
+  Sch.selLabel = lab;
+  Sch.selWire = null; Sch.selWires = null; Sch.selSeg = null;
+  Sch.render();
+  return lab;
+};
+
 /* delete a single wire segment (shift-selected): splits the polyline into the run
    before the cut and the run after it, dropping any piece too short to survive */
 Sch.deleteSegment = (seg) => {
@@ -2328,12 +2559,29 @@ Sch.deleteLabel = (lab) => {
 
 /* edit a label's net = rename/reassign the pin's net (kept in sync with the board) */
 Sch.editLabel = (lab) => {
-  const c = getComp(lab.comp);
+  let c, pinIdx;
+  if (lab.wire != null){
+    // a wire label names the wire's net → edit it through a pin of that net (anchored end first)
+    const an = schLabelAnchor(lab);
+    if (!an || !an.netId) return;
+    for (const e of [an.w.a, an.w.b]){
+      const ec = e && getComp(e.comp);
+      if (ec && ec.pins[e.pin] && ec.pins[e.pin].netId === an.netId){ c = ec; pinIdx = e.pin; break; }
+    }
+    if (!c) for (const ec of State.components){
+      const i = ec.pins.findIndex(p => p.netId === an.netId);
+      if (i >= 0){ c = ec; pinIdx = i; break; }
+    }
+    if (!c){ UI.toast("No pin on this page carries that net — rename it from the Nets list"); return; }
+  } else {
+    c = getComp(lab.comp);
+    pinIdx = lab.pin;
+  }
   if (!c) return;
-  const pin = c.pins[lab.pin];
+  const pin = c.pins[pinIdx];
   const cur = pin && pin.netId ? (getNet(pin.netId)?.name || "") : "";
   UI.openNetPopup(c.ref + "." + (pin ? pin.num : "?") + " net", cur, (name) => {
-    applyNetRename({ type: "pin", comp: c, pinIdx: lab.pin }, name);
+    applyNetRename({ type: "pin", comp: c, pinIdx }, name);
     Sch.invalidate(); Sch.render();
   });
 };
@@ -2707,7 +2955,8 @@ function schContextMenu(clientX, clientY, p){
   const items = [];
   const lab = schLabelHit(p.x, p.y);
   const pin = schFindPin(p.x, p.y, 12);
-  const w = schWireHit(p.x, p.y);
+  const wsh = schWireSegHit(p.x, p.y);
+  const w = wsh ? wsh.w : null;
   const c = Sch.hit(mx, my);
   const boxSel = (Sch.boxSel && Sch.boxSel.length) ? Sch.boxSel.slice() : null;
   // "Lock/Unlock movement" — pins the symbol's sheet position (schLockMove). Group form
@@ -2768,6 +3017,9 @@ function schContextMenu(clientX, clientY, p){
   } else if (w){
     const net = schConnectedWires(w);
     Sch.selWire = w; Sch.selWires = net; Sch.render();
+    const spot = schWireSegPoint(wsh, mx, my);          // grid-snapped point on the wire under the cursor
+    items.push({ label: "Add net label here  [N]", action: () => Sch.addWireLabel(w, spot) });
+    items.push({ sep: true });
     items.push({ label: "Delete wire", danger: true, action: () => {
       pushUndo("delete schematic wire");
       State.schWires = State.schWires.filter(x => x !== w);
@@ -2887,8 +3139,7 @@ Sch.wire = () => {
     // manual net label under the cursor → select + drag it
     const lab = schLabelHit(p.x, p.y);
     if (lab){
-      const c = getComp(lab.comp);
-      const pinPos = c ? schPinPos(c, lab.pin) : null;
+      const pinPos = schLabelAnchor(lab);           // the pin tip or the wire point the label hangs on
       Sch.selLabel = lab; Sch.selWire = null; Sch.selWires = null;
       Sch.drag = pinPos ? { kind: "label", lab, pin: pinPos, offX: mx - pinPos.x - lab.dx, offY: my - pinPos.y - lab.dy, armed: false, moved: false } : null;
       Sch.render();
@@ -3180,7 +3431,12 @@ Sch.wire = () => {
       if (!Sch._lastP) return;
       const pin = schFindPin(Sch._lastP.x, Sch._lastP.y, 16);
       if (pin) Sch.addLabel(pin.comp, pin.pin);
-      else UI.toast("Hover a pin and press N to pin a net label to it");
+      else {
+        // not on a pin → a wire under the cursor takes the label (at the grid point nearest it)
+        const ws = schWireSegHit(Sch._lastP.x, Sch._lastP.y);
+        if (ws) Sch.addWireLabel(ws.w, schWireSegPoint(ws, schS2X(Sch._lastP.x), schS2Y(Sch._lastP.y)));
+        else UI.toast("Hover a pin or a wire and press N to put a net label on it");
+      }
     } else if (k === "w" || k === "W"){
       Sch.setMode(Sch.mode === "wire" ? "select" : "wire");
       UI.toast(Sch.mode === "wire"
@@ -3281,7 +3537,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 67;
+const SCH_BUILD = 68;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");

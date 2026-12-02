@@ -266,17 +266,14 @@ function exportEasyEDASch(mode){
   const isPwr = net => typeof schIsPowerNet === "function" && schIsPowerNet(net);
   const isGnd = net => typeof schIsGroundNet === "function" && schIsGroundNet(net);
 
-  // nets that hand-drawn wires carry completely need no flags on their pins
-  const exportWires = mode === "manual" && typeof schNetStatus === "function" && State.schWires && State.schWires.length;
-  const wNet = w => (typeof schWireNet === "function") ? schWireNet(w) : (w.netId || null);
-  const wiredNets = new Set();
-  if (exportWires){
-    const stat = schNetStatus();
-    for (const w of State.schWires){
-      const nid = wNet(w);
-      if (nid && w.a && w.b && (stat.get(nid) || {}).complete) wiredNets.add(nid);
-    }
-  }
+  // net flags follow what the user drew (schExportLabelPlan, shared with the KiCad export): a net the
+  // hand-drawn wires connect as ONE run needs no flag, a partially-wired net gets one flag per wired
+  // piece on a wire corner/end (not one per pin), bare pins keep their pin-tip flag, and the labels
+  // placed by hand are written where they sit (on a pin or on a wire)
+  const manualMode = mode === "manual" && typeof schExportLabelPlan === "function";
+  const exWires = manualMode ? schExportWires() : [];
+  const exportWires = manualMode && exWires.length > 0;
+  const plan = manualMode ? schExportLabelPlan(exWires, geo) : { skip: new Set(), free: [] };
 
   const symbols = [], items = [];
   const singlePin = typeof schSinglePinNets === "function" ? schSinglePinNets() : new Set();
@@ -390,7 +387,7 @@ function exportEasyEDASch(mode){
       if (pin.nc){
         items.push("O~" + tx + "~" + ty + "~" + gge() + "~M " + r2(tx-4) + " " + r2(ty-4) + " L " + r2(tx+4) + " " + r2(ty+4) +
                    " M " + r2(tx+4) + " " + r2(ty-4) + " L " + r2(tx-4) + " " + r2(ty+4) + "~#33cc33~0");
-      } else if (pin.netId && !wiredNets.has(pin.netId)){
+      } else if (pin.netId && !plan.skip.has(c.id + ":" + i)){
         const net = getNet(pin.netId);
         if (net){
           const kind = isPwr(net) ? (isGnd(net) ? "gnd" : "vcc") : "port";
@@ -427,17 +424,17 @@ function exportEasyEDASch(mode){
     grow(x0, y0 - 16);
   }
 
+  // ----- net flags written at a point: manual labels + the auto flag of each wired piece (corner/end) -----
+  for (const f of plan.free){
+    const net = getNet(f.netId);
+    if (net) flag(_eeSafe(net.name), SN(f.x), SN(f.y), (f.dir + 180) % 360, "port");
+  }
+
   // ----- hand-drawn wires (manual arrangement): both ends must be landed, as in the KiCad export -----
   const expWires = [];
   if (exportWires){
-    for (const w of State.schWires){
+    for (const w of exWires){
       const pts = w.points;
-      if (!pts || pts.length < 2) continue;
-      const wn = wNet(w);
-      const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = wNet(x); return !xn || !wn || xn === wn; });
-      const aOn = !!w.a || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[0], w, sameNet));
-      const bOn = !!w.b || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[pts.length-1], w, sameNet));
-      if (!aOn || !bOn) continue;
       const pp = pts.map(q => [SN(q.x), SN(q.y)]).filter((q, i, a) => !i || q[0] !== a[i-1][0] || q[1] !== a[i-1][1]);
       if (pp.length < 2) continue;
       expWires.push(w);
@@ -589,17 +586,14 @@ function exportEasyEDAProFiles(mode){
     pattr(id, "Device", fs.dUuid, hidden);
   };
 
-  // nets that hand-drawn wires carry completely need no flags on their pins
-  const exportWires = mode === "manual" && typeof schNetStatus === "function" && State.schWires && State.schWires.length;
+  // net flags follow what the user drew (schExportLabelPlan, shared with the KiCad export): one run =
+  // no flag, a partially-wired net = one flag per wired piece on a wire corner/end, bare pins keep
+  // their pin-tip flag, and labels placed by hand are written where they sit (on a pin or a wire)
   const wNet = w => (typeof schWireNet === "function") ? schWireNet(w) : (w.netId || null);
-  const wiredNets = new Set();
-  if (exportWires){
-    const stat = schNetStatus();
-    for (const w of State.schWires){
-      const nid2 = wNet(w);
-      if (nid2 && w.a && w.b && (stat.get(nid2) || {}).complete) wiredNets.add(nid2);
-    }
-  }
+  const manualMode = mode === "manual" && typeof schExportLabelPlan === "function";
+  const exWires = manualMode ? schExportWires() : [];
+  const exportWires = manualMode && exWires.length > 0;
+  const plan = manualMode ? schExportLabelPlan(exWires, geo) : { skip: new Set(), free: [] };
 
   /* ---------- parts ---------- */
   const noConnects = [];                              // deferred: need the page ids
@@ -705,7 +699,7 @@ function exportEasyEDAProFiles(mode){
     for (const po of pinsOut){
       const pin = c.pins[po.i];
       if (pin.nc) noConnects.push({ parent: id + "-" + po.pId, x: po.tx, y: po.ty });
-      else if (pin.netId && !wiredNets.has(pin.netId)){
+      else if (pin.netId && !plan.skip.has(c.id + ":" + po.i)){
         const net = getNet(pin.netId);
         if (net && !(singlePin.has(pin.netId) && !isPwr(net)))   // a label on a one-pin net names nothing
           flag(safeName(net.name), po.tx, po.ty, po.out, isPwr(net) ? (isGnd(net) ? "gnd" : "vcc") : "port");
@@ -713,18 +707,15 @@ function exportEasyEDAProFiles(mode){
     }
   }
 
+  /* ---------- net flags written at a point: manual labels + the auto flag of each wired piece ---------- */
+  for (const f of plan.free){
+    const net = getNet(f.netId);
+    if (net) flag(safeName(net.name), SN(f.x), SN(f.y), f.dir, "port");
+  }
+
   /* ---------- hand-drawn wires (manual) + junction splits ---------- */
   if (exportWires){
-    const expW = [];
-    for (const w of State.schWires){
-      const pts = w.points;
-      if (!pts || pts.length < 2) continue;
-      const wn = wNet(w);
-      const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = wNet(x); return !xn || !wn || xn === wn; });
-      const aOn = !!w.a || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[0], w, sameNet));
-      const bOn = !!w.b || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[pts.length-1], w, sameNet));
-      if (aOn && bOn) expW.push(w);
-    }
+    const expW = exWires;
     const J = (typeof schJunctionPoints === "function" ? schJunctionPoints(expW) : []).map(j => [SN(j.x), SN(j.y)]);
     for (const w of expW){
       let pp = w.points.map(q => [SN(q.x), SN(q.y)]).filter((q, i, a) => !i || q[0] !== a[i-1][0] || q[1] !== a[i-1][1]);

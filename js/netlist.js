@@ -915,21 +915,15 @@ function exportKiCadSch(mode){
   const pos = schArrange(mode || "type", geo);
   if (typeof schHealAnchoredWires === "function") schHealAnchoredWires();   // wires follow pins that moved
   // Manual arrangement: hand-drawn schematic wires (State.schWires) are exported as real
-  // KiCad wires, and nets they FULLY connect skip their global labels (the copper is
-  // carried by the wires, exactly as drawn). Partially-wired nets keep every label so
-  // connectivity survives; power nets always label (they're excluded from wiring).
-  const wiredNets = new Set();
-  const exportWires = mode === "manual" && typeof schNetStatus === "function" &&
-                      State.schWires && State.schWires.length;
-  // effective wire net: stored netId, else re-derived from whichever end is anchored
-  const wNet = (w) => (typeof schWireNet === "function") ? schWireNet(w) : (w.netId || null);
-  if (exportWires){
-    const stat = schNetStatus();
-    for (const w of State.schWires){
-      const nid = wNet(w);
-      if (nid && w.a && w.b && (stat.get(nid) || {}).complete) wiredNets.add(nid);
-    }
-  }
+  // KiCad wires, and the net labels follow what is drawn (schExportLabelPlan): a net the wires
+  // connect as ONE run carries no label (the copper says it all); a partially-wired net gets one
+  // label per wired piece, on a wire corner/end, instead of one on every pin; pins no wire touches
+  // keep their pin-tip label; and the labels the user placed by hand are written where they sit
+  // (on a pin or on a wire). Power nets always use power symbols (they're excluded from wiring).
+  const manualMode = mode === "manual" && typeof schExportLabelPlan === "function";
+  const kiWires = manualMode ? schExportWires() : [];   // wires actually written (junction source)
+  const exportWires = manualMode && kiWires.length > 0;
+  const plan = manualMode ? schExportLabelPlan(kiWires, geo) : { skip: new Set(), free: [] };
   // Power nets (GND, +5V, -9V…) export as real KiCad power symbols instead of global
   // labels: GND = downward triangle, positive = open arrow, negative = filled triangle.
   // One lib symbol per net name; the symbol sits on the pin tip pointing away from the part.
@@ -939,7 +933,7 @@ function exportKiCadSch(mode){
   const singlePin = typeof schSinglePinNets === "function" ? schSinglePinNets() : new Set();
   const pwrSyms = new Map();   // net name -> kind
   for (const c of State.components) for (const p2 of c.pins){
-    if (!p2.netId || wiredNets.has(p2.netId)) continue;
+    if (!p2.netId) continue;
     const net = getNet(p2.netId);
     if (net && isPwr(net) && !pwrSyms.has(net.name)) pwrSyms.set(net.name, pwrKind(net));
   }
@@ -1011,12 +1005,24 @@ function exportKiCadSch(mode){
     let fh = !!c.schFlipH, fv = !!c.schFlipV;
     if (fh && fv){ rot = (rot + 180) % 360; fh = fv = false; }
     const mirror = fh ? " (mirror y)" : fv ? " (mirror x)" : "";
-    const tHalf = (rot % 180 === 90) ? g.tw : g.th;   // drawn half-height on the sheet after rotation
+    const vertical = rot % 180 === 90;
+    const tHalf = vertical ? g.tw : g.th;   // drawn half-height on the sheet after rotation
+    // designator + value text anchors (sheet mm, centred). Horizontal parts: ref above, value below.
+    // Vertical (90/270) non-box parts: BESIDE the body — ref left, value right, centred on the part —
+    // exactly where the Schematic tab draws them, instead of stacked above/below on top of the pin
+    // lines (and any power symbol hanging off them). The text angle stays 0: KiCad turns a field with
+    // its symbol, so it already reads vertically along the part there.
+    let refX = X, refY = Y - tHalf - 1.27, valX = X, valY = Y + tHalf + 1.27;
+    if (vertical && !g.isBox && typeof schBodyHalfExt === "function"){
+      const be = schBodyHalfExt(c, g);                    // drawn body half-extent across the pin axis
+      const dx = be.hw + 0.9 + 0.64;                      // clear the outline + half the 1.27mm text height
+      refX = X - dx; refY = Y; valX = X + dx; valY = Y;
+    }
     const sym = "REV_" + c.ref + "_" + c.id;
     L.push('  (symbol (lib_id "reveng:' + sym + '") (at ' + F(X) + ' ' + F(Y) + ' ' + rot + ')' + mirror + ' (unit 1) (in_bom yes) (on_board yes)');
     L.push('    (uuid ' + _uuid() + ')');
-    L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(X) + ' ' + F(Y-tHalf-1.27) + ' 0) (effects (font (size 1.27 1.27))))');
-    L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(X) + ' ' + F(Y+tHalf+1.27) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(refX) + ' ' + F(refY) + ' 0) (effects (font (size 1.27 1.27))))');
+    L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(valX) + ' ' + F(valY) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('    (property "Footprint" "' + _schEsc(c.kicad || "") + '" (at ' + F(X) + ' ' + F(Y) + ' 0) (effects (font (size 1.27 1.27)) hide))');
     for (const p2 of c.pins) L.push('    (pin "' + _schEsc(p2.num) + '" (uuid ' + _uuid() + '))');
     L.push('  )');
@@ -1030,7 +1036,7 @@ function exportKiCadSch(mode){
         continue;
       }
       if (!p2.netId) continue;
-      if (wiredNets.has(p2.netId)) continue;   // net fully drawn as wires — no label needed
+      if (plan.skip.has(c.id + ":" + i)) continue;   // its wire run / a manual label already names the net
       const net = getNet(p2.netId);
       if (!net) continue;
       if (singlePin.has(p2.netId) && !isPwr(net)) continue;   // a label on a one-pin net names nothing
@@ -1066,21 +1072,24 @@ function exportKiCadSch(mode){
       L.push('    (uuid ' + _uuid() + '))');
     }
   }
+  // labels written at a POINT rather than on a pin tip: the ones the user placed by hand (on a pin or
+  // on a wire — they used to be dropped from the export) and the auto label of each wired piece of a
+  // partially-wired net (one per piece, on a wire corner/end). They sit exactly on the pin/wire so
+  // KiCad joins them by name; the text runs the way the user parked it / where the copper isn't.
+  for (const f of plan.free){
+    const net = getNet(f.netId);
+    if (!net) continue;
+    const justRight = f.dir === 180 || f.dir === 270;
+    L.push('  (global_label "' + _schEsc(net.name) + '" (shape passive) (at ' + F(f.x) + ' ' + F(f.y) + ' ' + f.dir + ') (fields_autoplaced)');
+    L.push('    (effects (font (size 1.27 1.27)) (justify ' + (justRight ? "right" : "left") + '))');
+    L.push('    (uuid ' + _uuid() + '))');
+  }
   // hand-drawn schematic wires (manual arrangement only) — one KiCad wire per segment.
   // A wire exports when BOTH ends are landed: anchored to a pin (w.a/w.b), or — for a
-  // T-junction branch — sitting on another same-net wire. Only truly dangling mid-air
-  // drafts skip. (Previously any wire with a null anchor was dropped, silently losing the
-  // branch connection while its pin's label was suppressed as "already wired".)
-  const kiWires = [];                                 // wires actually written (junction source)
-  if (exportWires) for (const w of State.schWires){
+  // T-junction branch — sitting on another same-net wire (schExportWires). Only truly dangling
+  // mid-air drafts skip.
+  if (exportWires) for (const w of kiWires){
     const pts = w.points;
-    if (!pts || pts.length < 2) continue;
-    const wn = wNet(w);
-    const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = wNet(x); return !xn || !wn || xn === wn; });
-    const aOn = !!w.a || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[0], w, sameNet));
-    const bOn = !!w.b || (typeof schWireOnPoint === "function" && !!schWireOnPoint(pts[pts.length-1], w, sameNet));
-    if (!aOn || !bOn) continue;                       // truly dangling draft — don't export
-    kiWires.push(w);
     for (let i=0; i+1 < pts.length; i++){
       const a = pts[i], b = pts[i+1];
       if (Math.abs(a.x-b.x) < 0.001 && Math.abs(a.y-b.y) < 0.001) continue;

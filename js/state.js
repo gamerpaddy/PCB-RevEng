@@ -50,7 +50,7 @@ const State = {
   traces: [],           // {id,side,netId,points:[{x,y}],width}
   notes: [],            // {id,x,y,text,color} — freeform sticky-note annotations pinned to board coords
   schWires: [],         // schematic-editor wires: {id,netId,points:[{x,y}mm],a:{comp,pin}|null,b:{comp,pin}|null}
-  schLabels: [],        // schematic net labels pinned to pins: {id,comp,pin,dx,dy} (offset mm from the pin)
+  schLabels: [],        // schematic net labels: {id,comp,pin,dx,dy} on a pin tip, or {id,wire,x,y,dx,dy} on a wire (dx,dy = text offset mm from the anchor)
   nets: [],             // {id,name,color,auto}
   xlinks: [],           // off-page connector links: {id, a:compId, b:compId, map:[[pinNumA,pinNumB],…]|null} (null = all pins by number); project-global like nets
   bomColumns: [],       // custom BOM column names (MPN, Supplier, …); per-part values live in component.bom
