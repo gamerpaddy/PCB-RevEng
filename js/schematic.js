@@ -1308,8 +1308,9 @@ function schHealAnchoredWires(){
   return stale.size > 0;
 }
 
-function schUpdateWiresFor(comp){
+function schUpdateWiresFor(comp, movingIds){
   const geo = Sch.geo();
+  const moving = movingIds || new Set([comp.id]);   // comps being moved together with this one
   // a wire with BOTH ends on this part (a loop between two of its pins) moves as one rigid piece
   // when the part just translates — re-routing each end separately tears its bends apart.
   // Wires resting a free end on it ride along.
@@ -1343,6 +1344,29 @@ function schUpdateWiresFor(comp){
       }
       pts[endIdx] = { x: p.x, y: p.y };
       touched = true;
+    }
+    // Branches that move WITH this part (a branch wire anchored to a moving part and resting its
+    // free end on this wire) must not be left behind: the junction RIDES the host leg it sits on
+    // (that leg shifted with the pin) instead of the host being bent back through the old point.
+    const rideJ = [];
+    if (touched && junctions && junctions.length){
+      const keepJ = [];
+      for (const j of junctions){
+        const bv = j.v;
+        const withUs = (bv.a && moving.has(bv.a.comp)) || (bv.b && moving.has(bv.b.comp));
+        let si = -1;
+        if (withUs) for (let i = 0; i + 1 < orig.length; i++) if (distToSeg(j.p.x, j.p.y, orig[i], orig[i+1]) <= 0.05){ si = i; break; }
+        if (si < 0 || w.points.length !== orig.length){ keepJ.push(j); continue; }
+        const A = w.points[si], B = w.points[si+1], dir = schSegDir(orig[si], orig[si+1]);
+        const ddx = A.x - orig[si].x, ddy = A.y - orig[si].y;
+        let delta = null;
+        if (dir === "h" && Math.abs(A.y - B.y) < 0.01) delta = { x: 0, y: ddy };
+        else if (dir === "v" && Math.abs(A.x - B.x) < 0.01) delta = { x: ddx, y: 0 };
+        if (!delta){ keepJ.push(j); continue; }
+        if (delta.x || delta.y) rideJ.push({ r: { w: bv, idx: j.key === "a" ? 0 : bv.points.length - 1 }, delta });
+      }
+      junctions = keepJ;
+      for (const rj of rideJ) schMoveRider(rj.r, rj.delta.x, rj.delta.y);   // (a `continue` below would skip a later apply)
     }
     // short wire with a moved anchored end → re-route it as a clean straight/L run so it
     // never goes diagonal. This also covers a 2-point wire with ONE free end (every
@@ -2336,7 +2360,8 @@ Sch.onMove = (p, e) => {
       const movable = Sch.boxSel.filter(c => !compSchMoveLocked(c));
       for (const c of movable){ c.schX += dx; c.schY += dy; }
       schShiftWires(schMovingBoxWires(movable), dx, dy);
-      for (const c of movable) schUpdateWiresFor(c);
+      const mids = new Set(movable.map(c => c.id));
+      for (const c of movable) schUpdateWiresFor(c, mids);
       Sch.render();
       return;
     }
@@ -2376,7 +2401,7 @@ Sch.onMove = (p, e) => {
       for (const it of movable){ it.c.schX += shX; it.c.schY += shY; }
       // wires boxed with the symbols travel with them (rigidly), then the rest re-route to pins
       if (d.kind === "group") schShiftWires(schMovingBoxWires(movable.map(it => it.c)), shX, shY);
-      for (const it of movable) schUpdateWiresFor(it.c);
+      { const mids = new Set(movable.map(it => it.c.id)); for (const it of movable) schUpdateWiresFor(it.c, mids); }
       Sch.render();
       return;
     }
@@ -2449,7 +2474,7 @@ Sch.nudgeSelection = (dx, dy) => {
     c.schY = schSnap(c.schY + dy * SCH_GRID);
   }
   if (Sch.boxSel.length) schShiftWires(schMovingBoxWires(movable), lead.schX - bx, lead.schY - by);
-  for (const c of movable) schUpdateWiresFor(c);
+  { const mids = new Set(movable.map(c => c.id)); for (const c of movable) schUpdateWiresFor(c, mids); }
   schWarnForeignPinWires(movable);
   Sch.render();
   return true;
@@ -3022,7 +3047,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 61;
+const SCH_BUILD = 62;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
