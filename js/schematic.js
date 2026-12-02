@@ -1310,6 +1310,7 @@ function schHealAnchoredWires(){
 
 function schUpdateWiresFor(comp, movingIds){
   const geo = Sch.geo();
+  const translating = !!movingIds;                   // a pure move (group / nudge / drag), not rotate / flip
   const moving = movingIds || new Set([comp.id]);   // comps being moved together with this one
   // a wire with BOTH ends on this part (a loop between two of its pins) moves as one rigid piece
   // when the part just translates — re-routing each end separately tears its bends apart.
@@ -1326,7 +1327,7 @@ function schUpdateWiresFor(comp, movingIds){
   for (const w of State.schWires){
     let touched = false;
     // branches hanging off this wire BEFORE it is re-routed (see the repair below)
-    let junctions = null, orig = null, movedKeys = [];
+    let junctions = null, orig = null, movedKeys = [], hd = null;
     for (const key of ["a", "b"]){
       const an = w[key];
       if (!an || an.comp !== comp.id) continue;
@@ -1337,6 +1338,7 @@ function schUpdateWiresFor(comp, movingIds){
       const pts = w.points;
       const endIdx = key === "a" ? 0 : pts.length - 1;
       const old = pts[endIdx];
+      if (!hd) hd = { x: p.x - old.x, y: p.y - old.y };       // how far this wire's pin moved
       if (pts.length > 2){
         const nb = pts[endIdx + (endIdx === 0 ? 1 : -1)];
         if (Math.abs(nb.y - old.y) < 0.01) nb.y = p.y;        // adjoining segment was horizontal
@@ -1354,14 +1356,29 @@ function schUpdateWiresFor(comp, movingIds){
       for (const j of junctions){
         const bv = j.v;
         const withUs = (bv.a && moving.has(bv.a.comp)) || (bv.b && moving.has(bv.b.comp));
-        let si = -1;
-        if (withUs) for (let i = 0; i + 1 < orig.length; i++) if (distToSeg(j.p.x, j.p.y, orig[i], orig[i+1]) <= 0.05){ si = i; break; }
-        if (si < 0 || w.points.length !== orig.length){ keepJ.push(j); continue; }
-        const A = w.points[si], B = w.points[si+1], dir = schSegDir(orig[si], orig[si+1]);
-        const ddx = A.x - orig[si].x, ddy = A.y - orig[si].y;
         let delta = null;
-        if (dir === "h" && Math.abs(A.y - B.y) < 0.01) delta = { x: 0, y: ddy };
-        else if (dir === "v" && Math.abs(A.x - B.x) < 0.01) delta = { x: ddx, y: 0 };
+        if (withUs && w.points.length === orig.length){
+          for (let i = 0; i + 1 < orig.length && !delta; i++){
+            if (distToSeg(j.p.x, j.p.y, orig[i], orig[i+1]) > 0.05) continue;
+            const A = w.points[i], B = w.points[i+1], dir = schSegDir(orig[i], orig[i+1]);
+            const ddx = A.x - orig[i].x, ddy = A.y - orig[i].y, EPS = 0.005;
+            if (dir === "h" && Math.abs(A.y - B.y) < 0.01){
+              if (Math.abs(ddy) > EPS) delta = { x: 0, y: ddy };                         // the leg itself moved
+              else if (translating && hd && Math.abs(hd.x) > EPS){                       // leg stays: slide ALONG it
+                const nx = Math.min(Math.max(j.p.x + hd.x, Math.min(A.x, B.x)), Math.max(A.x, B.x));
+                delta = { x: nx - j.p.x, y: 0 };
+                if (Math.abs(delta.x - hd.x) > 0.005) delta = null;           // would run off the leg → keep the junction fixed
+              }
+            } else if (dir === "v" && Math.abs(A.x - B.x) < 0.01){
+              if (Math.abs(ddx) > EPS) delta = { x: ddx, y: 0 };
+              else if (translating && hd && Math.abs(hd.y) > EPS){
+                const ny = Math.min(Math.max(j.p.y + hd.y, Math.min(A.y, B.y)), Math.max(A.y, B.y));
+                delta = { x: 0, y: ny - j.p.y };
+                if (Math.abs(delta.y - hd.y) > 0.005) delta = null;
+              }
+            }
+          }
+        }
         if (!delta){ keepJ.push(j); continue; }
         if (delta.x || delta.y) rideJ.push({ r: { w: bv, idx: j.key === "a" ? 0 : bv.points.length - 1 }, delta });
       }
@@ -1574,6 +1591,7 @@ function schMoveRider(r, dx, dy){
     r.w.points = out;
     if (r.idx !== 0) r.idx = out.length - 1;
   }
+  r.w.points = schCleanPoints(r.w.points);   // drop zero-length steps / collinear leftovers a jog may have left
 }
 /* translate wires rigidly; wires resting a free end on them ride along so no T junction tears */
 function schShiftWires(wires, dx, dy){
@@ -3047,7 +3065,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 62;
+const SCH_BUILD = 63;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
