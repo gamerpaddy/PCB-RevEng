@@ -54,6 +54,8 @@ const State = {
   nets: [],             // {id,name,color,auto}
   xlinks: [],           // off-page connector links: {id, a:compId, b:compId, map:[[pinNumA,pinNumB],…]|null} (null = all pins by number); project-global like nets
   bomColumns: [],       // custom BOM column names (MPN, Supplier, …); per-part values live in component.bom
+  exportFormat: "",     // Export dialog: last format picked for this project (an <option> value; "" = dialog default). Saved with the project, not part of undo
+  exportArrange: "",    // Export dialog: last schematic arrangement picked for this project ("" = dialog default)
   _id: 1,
   refCounters: {},      // prefix -> last number
 };
@@ -783,6 +785,8 @@ function serializeProject(){
     nets: State.nets,
     xlinks: State.xlinks,
     bomColumns: State.bomColumns,
+    exportFormat: State.exportFormat || "",
+    exportArrange: State.exportArrange || "",
     boardIdx: State.boardIdx,
     boards: State.boards.map(b => ({
       id: b.id, name: b.name, layerCount: b.layerCount || 2,
@@ -828,6 +832,8 @@ function loadProject(json, done){
   State.nets = s.nets || [];
   State.xlinks = s.xlinks || [];
   State.bomColumns = s.bomColumns || [];
+  State.exportFormat = typeof s.exportFormat === "string" ? s.exportFormat : "";
+  State.exportArrange = typeof s.exportArrange === "string" ? s.exportArrange : "";
   if (typeof Sch !== "undefined" && Sch.clearSelection){ Sch.clearSelection(); Sch._entered = false; }   // stale refs point at the old project's wires; re-fit the sheet to the new board
   Undo.stack.length = 0; Undo.redo.length = 0;
   _imgVault.clear(); _imgVaultSeq = 1;   // fresh project → drop any cached bitmaps
@@ -849,6 +855,9 @@ function loadProject(json, done){
   for (const col of BOARD_COLS) State[col] = ab[col];
   State.layerCount = ab.layerCount || 2;
   if (typeof Boards !== "undefined" && Boards.refreshTabs) Boards.refreshTabs();
+  // IC boxes that saved wires end on keep the width they have NOW (before anything can rename a pin) —
+  // a width that follows the names would pull the pins out from under those wires (see schFreezeWired)
+  if (typeof schFreezeWired === "function") for (const b of State.boards) schFreezeWired(b.components, b.schWires);
 
   const jobs = [];   // [board, meta] pairs across every page
   (s.boards || []).forEach((sb, bi) => {
@@ -919,6 +928,7 @@ function resetProject(){
   State.nets = [];
   State.xlinks = [];
   State.bomColumns = [];
+  State.exportFormat = ""; State.exportArrange = "";
   State.refCounters = {};
   if (typeof Boards !== "undefined" && Boards.refreshTabs) Boards.refreshTabs();
   Undo.stack.length = 0; Undo.redo.length = 0;

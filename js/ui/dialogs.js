@@ -4,8 +4,27 @@
 /* ---------------- footprint dialog moved to fpdialog.js ---------------- */
 
 /* ---------------- export dialog ---------------- */
-UI.openExport = () => {
+/* The dialog remembers its Format / Arrangement per PROJECT: the picks are stored on State (saved with the
+   project file, the autosave and the Projects tab) and restored each time the dialog opens — also after a
+   reload or when another project is opened. Not undoable and not synced to multiplayer peers. */
+UI.rememberExport = () => {
+  const f = $("#export-format").value, a = $("#export-arrange").value;
+  if (State.exportFormat === f && State.exportArrange === a) return;
+  State.exportFormat = f; State.exportArrange = a;
+  if (typeof markDirty === "function") markDirty();   // so autosave writes it with the project
+};
+
+/* `opts` (optional) forces a Format / Arrangement for this opening — the Schematic tab's Export button
+   asks for the KiCad schematic as arranged there. Without it the project's remembered choice is used. */
+UI.openExport = (opts) => {
   const dlg = $("#export-dialog");
+  const pick = (sel, want) => {          // set a <select> to `want` if that option exists, else its default
+    const el = $(sel), opt = [...el.options];
+    const hit = want && opt.find(o => o.value === want);
+    el.value = hit ? hit.value : (opt.find(o => o.defaultSelected) || opt[0]).value;
+  };
+  pick("#export-format", (opts && opts.format) || State.exportFormat);
+  pick("#export-arrange", (opts && opts.arrange) || State.exportArrange);
   if (typeof loadKicadFootprints === "function") loadKicadFootprints(); // ensure the list is available for the check
   const warn = $("#export-warn");
   const svg = $("#export-svg");
@@ -35,8 +54,8 @@ UI.openExport = () => {
       warn.style.display = "none";
     }
   };
-  $("#export-format").onchange = update;
-  $("#export-arrange").onchange = update;
+  $("#export-format").onchange = () => { UI.rememberExport(); update(); };
+  $("#export-arrange").onchange = () => { UI.rememberExport(); update(); };
   update();
   dlg.showModal();
 };

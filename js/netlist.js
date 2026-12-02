@@ -537,12 +537,104 @@ function schRotOf(c){ return ((c.schRot || 0) % 360 + 360) % 360; }
    designator (R, C, U, Q…), upper-cased. */
 function _refType(c){ return (/^[A-Za-z]+/.exec(c.ref)||["U"])[0].toUpperCase(); }
 
+/* ---------- KiCad pin-name text metrics ----------
+   KiCad draws pin names in its own stroke font, which is much wider than the canvas font the
+   Schematic tab uses (~1.21 mm per digit/capital at KiCad's 1.27 mm text size vs ≈0.75 mm for the
+   editor's 1.15 mm sans-serif). So the box that holds a part's names comfortably in RevEng can be too
+   narrow for them in KiCad — a long name on the left then runs into the long name on the right.
+   The table is the glyph advance (mm) at 1.27 mm text, MEASURED from KiCad 10 renders of every glyph;
+   widths scale linearly with the text size. Summing it overshoots the real ink by only 0.1–0.5 mm,
+   never under. Anything not listed (space, quotes, non-ASCII) falls back to the capital/digit width. */
+const KC_TEXT_SIZE = 1.27;
+const _KC_ADV = {};
+for (const [adv, chars] of [
+  [0.48, "`"], [0.60, "Iij.!:,;'"], [0.67, "l"], [0.72, "^"], [0.73, "ft"], [0.79, "r"], [0.84, ")}"],
+  [0.85, "([]{"], [0.91, "~"], [0.97, "JTvy_*"], [1.03, "Lksxz"], [1.09, "AFVYce?"], [1.15, "Eabdghnopqu"],
+  [1.21, "0123456789SXZ$|"], [1.27, "BCDGKPR#"], [1.33, "HNOQUw/"], [1.45, "MW%"], [1.57, "-+<>=&"],
+  [1.63, "@"], [1.69, "m"],
+]) for (const ch of chars) _KC_ADV[ch] = adv;
+function kcTextWidth(s, size){
+  let w = 0;
+  for (const ch of String(s == null ? "" : s)) w += _KC_ADV[ch] || 1.21;
+  return w * (size || KC_TEXT_SIZE) / KC_TEXT_SIZE;
+}
+
+/* the text size (mm) for a box symbol's pin names, so the left and right names of one row never run
+   into each other in KiCad. The box (w) is NOT widened — its pin tips must stay where the Schematic
+   tab has them, since hand-drawn wires are anchored there — so the text shrinks instead, and only when
+   it has to: parts whose names fit keep KiCad's default 1.27. A row's two names (same slot, opposite
+   sides) share the width left after KiCad's 0.5 mm name offset (+ glyph side bearing ≈ 0.9 mm each
+   side) and a 1 mm gap. All names in the part share one size, like the editor's. */
+function schPinNameSize(c, pl, w){
+  const rows = {};                                       // slot → [left name width, right name width] at 1.27 mm
+  for (let i = 0; i < c.pins.length; i++){
+    const nm = c.pins[i].name;
+    if (!nm || nm === "~") continue;                     // KiCad shows nothing for an empty / "~" name
+    const pp = pl.place[i] || { side: 0, slot: i };
+    (rows[pp.slot] || (rows[pp.slot] = [0, 0]))[pp.side === 1 ? 1 : 0] = kcTextWidth(nm);
+  }
+  let need = 0;
+  for (const k in rows) need = Math.max(need, rows[k][0] + rows[k][1]);
+  const avail = w - 2 * 0.9 - 1.0;
+  if (need <= avail) return KC_TEXT_SIZE;
+  return Math.max(0.5, Math.floor(KC_TEXT_SIZE * avail / need * 100) / 100);
+}
+
+/* ---------- IC box width ----------
+   A generic box symbol is as wide as its longest left + right pin names ask for — but only until a wire
+   is drawn to it. Its pin tips sit at ±(w/2 + 2.54), and every drawn wire is anchored to those tips, so a
+   box that kept re-sizing as pins are renamed would drag its pins out from under the wiring. The moment
+   a hand-drawn wire anchors to the part (or a saved project is opened with such wires), the width it has
+   is FROZEN into `c.schW` (mm, saved with the part). From then on renaming never moves a pin: names that
+   no longer fit are drawn smaller INSIDE the box instead (editor: schBoxNameFs; KiCad: schPinNameSize).
+   A "re-arrange" lays every symbol out afresh and clears the wires, so it drops the frozen widths. */
+function schIsGenericBox(c){ return !schIsConnector(c) && !_symKind(c); }
+
+/* what the names alone ask for (pin tips land on the 1.27 grid only when w is a multiple of 2.54 → round UP;
+   the 25.4 cap is itself 10 × 2.54) */
+function schBoxAutoWidth(c, pl){
+  let lmax = 0, rmax = 0;
+  for (let i=0;i<c.pins.length;i++){
+    const nl = (c.pins[i].name || "").length;
+    if (pl.place[i] && pl.place[i].side === 1) rmax = Math.max(rmax, nl); else lmax = Math.max(lmax, nl);
+  }
+  const w = Math.max(7.62, Math.min(25.4, (lmax + rmax) * 1.1 + 5.08));
+  return Math.ceil(w / 2.54 - 1e-6) * 2.54;
+}
+
+/* the frozen width, or 0 when the part still follows its names (a stray value from a hand-edited file
+   is snapped back onto the 2.54 grid so the pins stay on it) */
+function schStoredWidth(c){
+  const v = +c.schW;
+  return (v > 0 && isFinite(v)) ? Math.min(25.4, Math.max(7.62, Math.round(v / 2.54) * 2.54)) : 0;
+}
+function schBoxWidth(c, pl){ return schStoredWidth(c) || schBoxAutoWidth(c, pl); }
+
+function schFreezeWidth(c){
+  if (!schStoredWidth(c) && schIsGenericBox(c)) c.schW = schBoxAutoWidth(c, schPlacement(c));
+}
+/* freeze every box that one of `wires` is anchored to (comps = the board's parts) */
+function schFreezeWired(comps, wires){
+  if (!wires || !wires.length || !comps) return;
+  const ids = new Set();
+  for (const w of wires){
+    if (w.a && w.a.comp != null) ids.add(w.a.comp);
+    if (w.b && w.b.comp != null) ids.add(w.b.comp);
+  }
+  if (!ids.size) return;
+  for (const c of comps){
+    if (!ids.has(c.id)) continue;
+    try { schFreezeWidth(c); } catch (e){ /* a part with unusable footprint data just keeps following its names — never block a project load over it */ }
+  }
+}
+
 /* per-component symbol geometry: box/primitive size plus each pin's local position.
    Independent of where the symbol lands on the sheet, so both the exporter and the
    arrangement/preview share one source of truth. Returns Map comp.id -> {w,h,pins,body,hide}. */
 function schGeometry(){
   const F = (n)=>n.toFixed(2);
   const geo = new Map();
+  schFreezeWired(State.components, State.schWires);   // safety net: wires that arrived by undo/paste/import
   for (const c of State.components){
     const pl = schPlacement(c);
     // R/C/L/D, transistors, LEDs, crystals… render as their real IEC/KiCad symbol;
@@ -552,6 +644,7 @@ function schGeometry(){
     const kind = isConn ? null : _symKind(c);
     const sym = kind ? SCH_SYM[kind] : null;
     let w, h, pins, body, hideNums, hideNames;
+    let nameSize = KC_TEXT_SIZE;                     // KiCad pin-name text size (only a generic box ever shrinks it)
     if (isConn){
       // KiCad Conn_01xNN / Conn_02xNN look: pins on a 2.54 pitch, body padded 1.27 beyond the
       // first/last pin, each pin a slit (0.254 tall) running from the body edge halfway in.
@@ -595,12 +688,7 @@ function schGeometry(){
     } else {
       hideNums = false; hideNames = false;
       h = Math.max(pl.leftN, pl.rightN, 1) * 2.54 + 2.54;
-      let lmax = 0, rmax = 0;
-      for (let i=0;i<c.pins.length;i++){
-        const nl = (c.pins[i].name || "").length;
-        if (pl.place[i] && pl.place[i].side === 1) rmax = Math.max(rmax, nl); else lmax = Math.max(lmax, nl);
-      }
-      w = Math.max(7.62, Math.min(25.4, (lmax + rmax) * 1.1 + 5.08));
+      w = schBoxWidth(c, pl);                        // frozen once wired, else sized by the pin names
       pins = new Array(c.pins.length);
       for (let i=0;i<c.pins.length;i++){
         const pp = pl.place[i] || { side:0, slot:i };
@@ -608,6 +696,7 @@ function schGeometry(){
         pins[i] = { x: onLeft ? -w/2-2.54 : w/2+2.54, y: h/2 - 2.54 - pp.slot*2.54, angle: onLeft ? 0 : 180, len: 2.54 };
       }
       body = ['(rectangle (start ' + F(-w/2) + ' ' + F(h/2) + ') (end ' + F(w/2) + ' ' + F(-h/2) + ') (stroke (width 0.254) (type default)) (fill (type background)))'];
+      nameSize = schPinNameSize(c, pl, w);
     }
     // effective bounding box for spacing: the box plus the pin stubs and the net
     // label text hung off each pin. Labels are what actually overlap between parts,
@@ -635,13 +724,20 @@ function schGeometry(){
     for (const pg of pins){ if (pg){ tw = Math.max(tw, Math.abs(pg.x)); th = Math.max(th, Math.abs(pg.y)); } }
     if (!th) th = h/2;
     if (!tw) tw = w/2;
-    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, th, tw, isBox: !sym && !isConn, isConn });
+    geo.set(c.id, { w, h, pins, body, hideNums, hideNames, bw, bh, th, tw, nameSize, isBox: !sym && !isConn, isConn });
   }
   return geo;
 }
 
 /* ---------- schematic arrangements ----------
    Each returns Map comp.id -> {x,y} (the symbol's centre in schematic mm). */
+
+/* the sheet grid (KiCad's 1.27 mm connection grid): symbol origins and wires snap to it. Every
+   symbol pin offset is a whole multiple of it, so a snapped origin keeps every pin tip on the grid
+   (KiCad flags off-grid pin ends, and a grid-snapped wire can't land on one). Lives here — not in
+   schematic.js — because the arrangements below and the exporters need it before the editor loads. */
+const SCH_GRID = 1.27;
+const schSnap = (v) => Math.round(v / SCH_GRID) * SCH_GRID;
 
 /* pack an ordered list of components left-to-right, wrapping at the sheet width.
    groupKey (optional): start a fresh row whenever the key changes between two
@@ -821,32 +917,38 @@ function schArrangeManual(geo){
       const g = geo.get(c.id);
       if (X > 320){ X = 30; Y += rowH + 15; rowH = 0; }
       rowH = Math.max(rowH, g.bh + 10);
-      pos.set(c.id, { x: X, y: Y });
+      pos.set(c.id, { x: schSnap(X), y: schSnap(Y) });   // placed parts keep their stored spot (wires are anchored to it); the new ones land on the grid
       X += g.bw + 15;
     }
   }
   return pos;
 }
 
-/* dispatch the requested arrangement mode ("closest"|"pcb"|"type"|"name"|"manual"). */
+/* dispatch the requested arrangement mode ("closest"|"pcb"|"opt"|"type"|"name"|"manual").
+   Every automatic layout is snapped to the sheet grid here, so the symbols' pin tips land on it
+   (they come out of the packers/relaxations as arbitrary floats). "manual" is NOT re-snapped: it
+   returns the positions the Schematic tab stored, which hand-drawn wires are anchored to. */
 function schArrange(mode, geo){
   const comps = State.components;
   if (!comps.length) return new Map();
+  if (mode === "manual") return schArrangeManual(geo);
+  let pos;
   switch (mode){
-    case "pcb":     return schArrangePCB(geo);
-    case "closest": return schArrangeClosest(geo);
-    case "opt":     return schArrangeOpt(geo);
-    case "manual":  return schArrangeManual(geo);
-    case "name":    return schGridLayout([...comps].sort((a,b)=> _refCmp(a.ref,b.ref)), geo, null);
+    case "pcb":     pos = schArrangePCB(geo); break;
+    case "closest": pos = schArrangeClosest(geo); break;
+    case "opt":     pos = schArrangeOpt(geo); break;
+    case "name":    pos = schGridLayout([...comps].sort((a,b)=> _refCmp(a.ref,b.ref)), geo, null); break;
     case "type":
     default: {
       const order = [...comps].sort((a,b)=>{
         const ta = _refType(a), tb = _refType(b);
         return ta < tb ? -1 : ta > tb ? 1 : _refCmp(a.ref, b.ref);
       });
-      return schGridLayout(order, geo, c => _refType(c));
+      pos = schGridLayout(order, geo, c => _refType(c));
     }
   }
+  for (const p of pos.values()){ p.x = schSnap(p.x); p.y = schSnap(p.y); }
+  return pos;
 }
 
 function _svgEsc(s){
@@ -949,6 +1051,7 @@ function exportKiCadSch(mode){
     // collide on one shared symbol definition — each part gets its own lib symbol
     const sym = "REV_" + c.ref + "_" + c.id;
     const { w, h, pins, body, hideNums, hideNames, th } = g;
+    const ns = F(g.nameSize || KC_TEXT_SIZE);      // pin-name text size (shrunk for a box whose names would collide)
     const hdr = (hideNums ? ' (pin_numbers (hide yes))' : '') + (hideNames ? ' (pin_names (hide yes))' : '');
     L.push('    (symbol "reveng:' + sym + '"' + hdr + ' (in_bom yes) (on_board yes)');
     L.push('      (property "Reference" "' + _schEsc(refLetter) + '" (at 0 ' + F(th+1.27) + ' 0) (effects (font (size 1.27 1.27))))');
@@ -961,7 +1064,7 @@ function exportKiCadSch(mode){
       const pg = pins[i];
       const p = c.pins[i];
       L.push('        (pin passive line (at ' + F(pg.x) + ' ' + F(pg.y) + ' ' + pg.angle + ') (length ' + F(pg.len) + ')');
-      L.push('          (name "' + _schEsc(p.name || "~") + '" (effects (font (size 1.27 1.27))))');
+      L.push('          (name "' + _schEsc(p.name || "~") + '" (effects (font (size ' + ns + ' ' + ns + '))))');
       L.push('          (number "' + _schEsc(p.num) + '" (effects (font (size 1.27 1.27)))))');
     }
     L.push('      )');
@@ -1005,6 +1108,13 @@ function exportKiCadSch(mode){
     let fh = !!c.schFlipH, fv = !!c.schFlipV;
     if (fh && fv){ rot = (rot + 180) % 360; fh = fv = false; }
     const mirror = fh ? " (mirror y)" : fv ? " (mirror x)" : "";
+    // `rot`/`fh`/`fv` follow the EDITOR's order — flip in symbol space, THEN rotate (schXf) — and every
+    // pin-tip position below (labels, power symbols, no-connects) is computed that way. KiCad composes
+    // `(at X Y a)` + `(mirror …)` the other way round: rotate first, THEN mirror (verified against
+    // KiCad 10's own ERC pin coordinates). The two orders only differ for a 90°/270° rotation with a
+    // single flip, which left the body upside-down with its pins stranded off their labels. Since
+    // R(θ)·F = F·R(−θ) for a reflection F, the same drawing is `(at X Y −θ)` + the same mirror.
+    const outRot = mirror ? (360 - rot) % 360 : rot;
     const vertical = rot % 180 === 90;
     const tHalf = vertical ? g.tw : g.th;   // drawn half-height on the sheet after rotation
     // designator + value text anchors (sheet mm, centred). Horizontal parts: ref above, value below.
@@ -1019,7 +1129,7 @@ function exportKiCadSch(mode){
       refX = X - dx; refY = Y; valX = X + dx; valY = Y;
     }
     const sym = "REV_" + c.ref + "_" + c.id;
-    L.push('  (symbol (lib_id "reveng:' + sym + '") (at ' + F(X) + ' ' + F(Y) + ' ' + rot + ')' + mirror + ' (unit 1) (in_bom yes) (on_board yes)');
+    L.push('  (symbol (lib_id "reveng:' + sym + '") (at ' + F(X) + ' ' + F(Y) + ' ' + outRot + ')' + mirror + ' (unit 1) (in_bom yes) (on_board yes)');
     L.push('    (uuid ' + _uuid() + ')');
     L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(refX) + ' ' + F(refY) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(valX) + ' ' + F(valY) + ' 0) (effects (font (size 1.27 1.27))))');
@@ -1056,12 +1166,21 @@ function exportKiCadSch(mode){
         const ox = Math.cos(labAngle * Math.PI/180), oy = -Math.sin(labAngle * Math.PI/180);
         const horiz = labAngle === 0 || labAngle === 180;
         const tx = px + ox * (2.54 + (horiz ? 0.9 : 0)), ty = py + oy * (2.54 + (horiz ? 0 : 1.27));
-        const just = labAngle === 180 ? ' (justify right)' : labAngle === 0 ? ' (justify left)' : '';
+        // KiCad turns a symbol's fields with the symbol: a field stored at angle 0 on a symbol rotated
+        // 90°/270° is DRAWN vertical. Power symbols sit on left/right pins rotated exactly like that, so
+        // their net name came out sideways. Store the quarter-turn to cancel it → the name reads
+        // horizontally, upright, in line with the pin it hangs off. KiCad also reads the field's
+        // justification through the symbol's rotation, and for the 90° one it comes out mirrored, so
+        // that one is written the other way round (checked against KiCad 10's own render).
+        const valAng = prot % 180 === 90 ? 90 : 0;
+        let jl = labAngle === 180 ? "right" : labAngle === 0 ? "left" : "";
+        if (jl && prot === 90) jl = jl === "right" ? "left" : "right";
+        const just = jl ? ' (justify ' + jl + ')' : '';
         pwrN++;
         L.push('  (symbol (lib_id "power:' + _schEsc(net.name) + '") (at ' + F(px) + ' ' + F(py) + ' ' + prot + ') (unit 1) (in_bom no) (on_board yes)');
         L.push('    (uuid ' + _uuid() + ')');
         L.push('    (property "Reference" "#PWR' + String(pwrN).padStart(2, "0") + '" (at ' + F(px) + ' ' + F(py) + ' 0) (effects (font (size 1.27 1.27)) hide))');
-        L.push('    (property "Value" "' + _schEsc(net.name) + '" (at ' + F(tx) + ' ' + F(ty) + ' 0) (effects (font (size 1.27 1.27))' + just + '))');
+        L.push('    (property "Value" "' + _schEsc(net.name) + '" (at ' + F(tx) + ' ' + F(ty) + ' ' + valAng + ') (effects (font (size 1.27 1.27))' + just + '))');
         L.push('    (pin "1" (uuid ' + _uuid() + '))');
         L.push('  )');
         continue;

@@ -941,10 +941,12 @@ function wireDialogs(){
   $("#checker-dialog").addEventListener("close", ()=> stopCheckMarks());
   $("#export-close").addEventListener("click", ()=> $("#export-dialog").close());
   $("#export-copy").addEventListener("click", ()=>{
+    UI.rememberExport();
     navigator.clipboard?.writeText($("#export-preview").value);
     UI.toast("Copied to clipboard");
   });
   $("#export-download").addEventListener("click", ()=>{
+    UI.rememberExport();
     const fmt = $("#export-format").value;
     if (fmt === "gerber"){ downloadGerbers(); return; }   // multi-file → zip
     if (fmt === "easyepro"){                               // .epro2 = a zip (project2.json + .epru)
@@ -963,6 +965,7 @@ function wireDialogs(){
   });
   // KiCad has no multi-page schematic file — one .kicad_sch per PCB page, zipped
   $("#export-allpages").addEventListener("click", ()=>{
+    UI.rememberExport();
     const orig = State.boardIdx;
     const arrange = $("#export-arrange").value;
     const safe = (s) => (s || "page").replace(/[^\w.-]+/g, "_");

@@ -117,14 +117,13 @@ const Sch = {
   _edgeRAF: 0, _edgeVel: null,
 };
 
-const SCH_GRID = 1.27;             // KiCad half-grid — positions & wires snap to it
+/* SCH_GRID (1.27 mm KiCad half-grid) and schSnap() are defined in netlist.js */
 
 /* mm → screen px */
 function schX2S(x){ return x * Sch.zoom + Sch.panX; }
 function schY2S(y){ return y * Sch.zoom + Sch.panY; }
 function schS2X(sx){ return (sx - Sch.panX) / Sch.zoom; }
 function schS2Y(sy){ return (sy - Sch.panY) / Sch.zoom; }
-const schSnap = (v) => Math.round(v / SCH_GRID) * SCH_GRID;
 
 /* auto net labels on/off (toolbar checkbox, retained) */
 function schAutoLabelsOn(){
@@ -601,6 +600,7 @@ function schSpawnTouchWires(pairs){
     const pts = [{ x: pa.x, y: pa.y }];
     for (const q of schOrthoPath(pa, pb, null)) pts.push({ x: q.x, y: q.y });
     State.schWires.push({ id: nextId(), netId: t.netId, points: pts, a: { ...t.a }, b: { ...t.b } });
+    schFreezeWired(State.components, [State.schWires[State.schWires.length - 1]]);   // the boxes it lands on keep their width
     made++;
   }
   if (made) UI.toast("Touching pins pulled apart — " + made + " wire" + (made === 1 ? "" : "s") + " keep" + (made === 1 ? "s" : "") + " them connected");
@@ -642,7 +642,7 @@ Sch.ensurePositions = () => {
   for (const c of State.components){
     if (has(c)) continue;
     const p = pos.get(c.id);
-    if (p){ c.schX = p.x; c.schY = p.y; }
+    if (p){ c.schX = schSnap(p.x); c.schY = schSnap(p.y); }   // symbols live on the sheet grid (keeps every pin tip on it)
   }
   markDirty();
 };
@@ -744,6 +744,7 @@ Sch.arrangeAI = async () => {
     // moved symbols, and clear every stale wire selection.
     const hadWires = State.schWires.length > 0;
     if (hadWires){ State.schWires = []; Sch.selWire = null; Sch.selWires = null; Sch.selSeg = null; }
+    for (const c of State.components) delete c.schW;   // laid out afresh → boxes re-fit their names
     let n = 0;
     for (const c of State.components){
       const p = byRef.get(String(c.ref));
@@ -2153,6 +2154,35 @@ function schLabelHit(sx, sy){
   return null;
 }
 
+/* Text size (mm) of an IC box's pin names. The box has a fixed size once it is wired (renaming a pin must
+   never move the pins the wires are anchored to), so a name that has outgrown it can't widen the box — all
+   the part's names shrink together instead, just enough that the left and right name of one row (same slot,
+   opposite sides; each starts 0.6 mm inside its edge) keep a 0.8 mm gap. Parts whose names fit keep 1.15 mm.
+   Measured with the canvas's own font, cached per box size + names. */
+const SCH_NAME_FS = 1.15, SCH_NAME_FS_MIN = 0.5;
+const _schNameFsCache = new Map();
+function schBoxNameFs(ctx, c, g){
+  const sig = g.w + "|" + c.fpId + "|" + c.pins.length + "|" + c.pins.map(p => p.name || "").join("\u0001");
+  const hit = _schNameFsCache.get(c.id);
+  if (hit && hit.sig === sig) return hit.fs;
+  const pl = schPlacement(c);
+  const rows = {};                                        // slot → [left width, right width] in em (font 1)
+  ctx.save();
+  ctx.font = "100px sans-serif";
+  for (let i = 0; i < c.pins.length; i++){
+    const nm = c.pins[i].name; if (!nm || g.hideNames) continue;
+    const pp = pl.place[i] || { side: 0, slot: i };
+    (rows[pp.slot] || (rows[pp.slot] = [0, 0]))[pp.side === 1 ? 1 : 0] = ctx.measureText(nm).width / 100;
+  }
+  ctx.restore();
+  let need = 0;                                           // widest row, em
+  for (const k in rows) need = Math.max(need, rows[k][0] + rows[k][1]);
+  const avail = g.w - 2 * 0.6 - 0.8;
+  const fs = (!need || need * SCH_NAME_FS <= avail) ? SCH_NAME_FS : Math.max(SCH_NAME_FS_MIN, Math.floor(avail / need * 100) / 100);
+  _schNameFsCache.set(c.id, { sig, fs });
+  return fs;
+}
+
 function schDrawSymbol(ctx, c, g){
   const s = Sch.zoom;
   const X = schX2S(c.schX), Y = schY2S(c.schY);
@@ -2243,6 +2273,7 @@ function schDrawSymbol(ctx, c, g){
   const showText = s > 3.2;
   if (showText){
     const bothSides = new Set(g.pins.filter(Boolean).map(q => q.angle || 0)).size > 1;
+    const boxFs = g.isBox ? schBoxNameFs(ctx, c, g) : 1.15;   // IC pin-name size: 1.15 mm, smaller only when the names would collide inside the (fixed-size) box
     for (let i = 0; i < c.pins.length; i++){
       const pg = g.pins[i]; if (!pg) continue;
       const a = (pg.angle || 0) * Math.PI / 180;
@@ -2266,8 +2297,8 @@ function schDrawSymbol(ctx, c, g){
           const conn = !!g.isConn;
           const bodyW = Math.max(1.5, g.w - (conn ? 2 * pg.len : 0));
           const avail = (bothSides ? bodyW / 2 : bodyW) - 0.4;
-          let fs = (fromName && !conn) ? 1.15 : Math.min(0.95, avail / (text.length * 0.55));
-          if (fromName && !conn) fs = 1.15; else fs = Math.max(0.55, fs);
+          let fs = (fromName && !conn) ? boxFs : Math.min(0.95, avail / (text.length * 0.55));
+          if (fromName && !conn) fs = boxFs; else fs = Math.max(0.55, fs);
           const inn = schXf(c, pg.x + Math.cos(a)*(pg.len + (conn ? 0.2 : 0.6)), pg.y + Math.sin(a)*(pg.len + (conn ? 0.2 : 0.6)));
           ctx.fillStyle = fromName ? "#aeb7c2" : "rgba(111,146,184,0.9)";
           ctx.font = (fs * s) + "px sans-serif";
@@ -2610,7 +2641,9 @@ Sch.finishWire = (endAnchor) => {
   if (!d || d.points.length < 2){ Sch.render(); return; }
   const na = schNetOfAnchor(d.a), nb = schNetOfAnchor(endAnchor);
   pushUndo("draw schematic wire");
-  State.schWires.push({ id: nextId(), netId: na || nb || d.netId || null, points: schCleanPoints(d.points), a: d.a, b: endAnchor || null });
+  const nw = { id: nextId(), netId: na || nb || d.netId || null, points: schCleanPoints(d.points), a: d.a, b: endAnchor || null };
+  State.schWires.push(nw);
+  schFreezeWired(State.components, [nw]);   // a box a wire now ends on keeps its width — renaming pins must not move the pin under it
   Sch.render();
 };
 
@@ -3482,6 +3515,7 @@ Sch.wire = () => {
     if (!Sch.confirmArrangeClearsWires()) return;
     pushUndo("arrange schematic");
     if (hadWires){ State.schWires = []; Sch.selWire = null; Sch.selWires = null; Sch.selSeg = null; }
+    for (const c of State.components) delete c.schW;   // laid out afresh → boxes re-fit their names
     const geo = (Sch.invalidate(), Sch.geo());
     const pos = schArrange(mode, geo);
     for (const c of State.components){
@@ -3498,9 +3532,7 @@ Sch.wire = () => {
     Sch.setMode(Sch.mode === "wire" ? "select" : "wire");
   });
   $("#sch-export").addEventListener("click", () => {
-    $("#export-format").value = "sch";
-    $("#export-arrange").value = "manual";
-    UI.openExport();
+    UI.openExport({ format: "sch", arrange: "manual" });   // this button always opens on the schematic as arranged here
   });
   const auto = $("#sch-autolabels");
   if (auto){
@@ -3537,7 +3569,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 68;
+const SCH_BUILD = 71;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");

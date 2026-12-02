@@ -513,6 +513,7 @@ function duplicateSelection(){
   // pre-rotated / mirrored (it has no position of its own to justify the transform).
   delete copy.schX; delete copy.schY; delete copy.schLockMove;
   delete copy.schRot; delete copy.schFlipH; delete copy.schFlipV;
+  delete copy.schW;   // the frozen IC-box width belongs to the original's wiring; the unwired copy sizes itself from its names
   copy.lockMove = copy.lockEdit = false; delete copy.locked;
   delete copy._fp;
   State.components.push(copy);
