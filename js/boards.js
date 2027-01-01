@@ -335,7 +335,9 @@ const Boards = {
      nets they merge (protected-vs-protected pairs are left alone). */
   syncLinkNets(c, quiet){
     let changed = 0;
-    const releaseAll = (compId, pinIdx) => {   // page-aware releasePinWireNets
+    // a wire at a pin that just got its net takes the net from there (one that leads to a pin of another net
+    // stays too: it may well be right and the nets want merging — the editor shows it red, see schNetClashes)
+    const releaseAll = (compId, pinIdx) => {
       for (const w of allOf("schWires"))
         if ((w.a && w.a.comp === compId && w.a.pin === pinIdx) ||
             (w.b && w.b.comp === compId && w.b.pin === pinIdx)) w.netId = null;

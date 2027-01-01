@@ -62,6 +62,19 @@ const State = {
 
 function nextId(){ return State._id++; }
 
+/* Names the board that is in memory. Autosave stamps its files with it and the Projects tab
+   compares it, so that two boards can't be mixed up while one is being written and another
+   one is opened. */
+function newBoardTag(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+State.boardTag = newBoardTag();
+/* Another board replaces the one in memory (load, import, New). It gets its own tag and belongs
+   to NO project until whoever loads it says so — left attached to the previous project, the
+   next autosave would overwrite that one. */
+function _replaceBoard(){
+  State.boardTag = newBoardTag();
+  if (typeof projSetActive === "function") projSetActive(null);
+}
+
 /* ---------- multi-PCB pages ("boards") ----------
    A project can hold several PCBs (pages). Each board owns its geometry collections
    and image layers; nets/refs/ids/settings stay PROJECT-global so a connector on one
@@ -369,15 +382,21 @@ function commitLayerImage(l){   // call AFTER assigning the new img/dataURL/tile
    accepts them, painting one layer with another layer's image. Reserve every id a
    restored timeline mentions so the new session can only allocate above them; a miss
    then correctly falls through to "keep the layer's current pixels" (the pre-crop bytes
-   themselves cannot survive a reload — they were never persisted). */
-function reserveImgIds(entries){
+   themselves cannot survive a reload — they were never persisted).
+   The same goes for object ids and for the pages/layers the timeline knows (_everSeen). */
+function reserveTimelineIds(entries){
   let max = 0;
   const scan = (metas) => { for (const m of (metas || [])) if (m && m.imgId > max) max = m.imgId; };
   for (const e of (entries || [])){
     let s;
     try { s = JSON.parse(e.json); } catch(err){ continue; }
-    for (const b of (s.boards || [])) scan(b.layersMeta);
+    for (const b of (s.boards || [])){
+      scan(b.layersMeta);
+      for (const k of _memberKeys([{ id: b.id, layers: b.layersMeta || [] }])) _everSeen.add(k);
+    }
+    for (const k of (s.gone || [])) _everSeen.add(k);
     scan(s.layersMeta);   // legacy single-board snapshot
+    if (s._id > State._id) State._id = s._id;
   }
   if (max >= _imgVaultSeq) _imgVaultSeq = max + 1;
   return _imgVaultSeq;
@@ -385,6 +404,15 @@ function reserveImgIds(entries){
 function ensureLayerImgId(l){   // lazily register a layer's current pixels (first snapshot)
   if (l.imgId == null || !_imgVault.has(l.imgId)) commitLayerImage(l);
   return l.imgId;
+}
+
+/* Every page ("p" + id) and image layer ("l" + id) this timeline has seen so far. Adding one
+   is not undoable, so an undo keeps whatever was added after its snapshot. To tell such an
+   addition from a page or layer that had been DELETED by then — which a redo must drop
+   again — each snapshot lists the ones that were already gone when it was taken. */
+const _everSeen = new Set();
+function _memberKeys(boards){
+  return boards.flatMap(b => ["p" + b.id, ...b.layers.map(l => "l" + l.id)]);
 }
 
 function _layerMeta(l){
@@ -398,9 +426,31 @@ function _layerMeta(l){
     warp:l.warp || null, imgId: ensureLayerImgId(l)
   };
 }
+/* put a layer back to what a snapshot recorded, bitmap included. A bitmap the vault no longer
+   holds (the timeline survives a reload, the vault doesn't) leaves the current pixels in place —
+   together with the url/imgId describing them, or the next save would store the wrong source. */
+function _restoreLayer(l, m){
+  const pixels = _imgVault.get(m.imgId) || { imgId: l.imgId, url: l.url };
+  return Object.assign(l, m, pixels);
+}
+/* same for a layer that no longer exists */
+function _reviveLayer(m){
+  return _restoreLayer({ img: null, dataURL: "", tiles: null, url: m.url, imgId: null }, m);
+}
+/* Report a history step to autosave. Photos live in a file of their own that is rewritten only
+   when told to, so a step that changed a bitmap or brought back / removed a layer says so. */
+function _photoState(){
+  return State.boards.map(b => b.layers.map(l => [l.id, l.imgId, l.url || ""].join("|")).join()).join(";");
+}
+function _historyChanged(photosBefore){
+  if (typeof markDirty === "function") markDirty();
+  if (_photoState() !== photosBefore && typeof markImagesDirty === "function") markImagesDirty();
+}
 
 function snapshot(){
   boardsSyncScalars();
+  const here = new Set(_memberKeys(State.boards));
+  for (const k of here) _everSeen.add(k);
   return JSON.stringify({
     pxPerMm: State.pxPerMm,
     viaR: State.viaR,
@@ -419,6 +469,7 @@ function snapshot(){
     _id: State._id,
     refCounters: State.refCounters,
     boardIdx: State.boardIdx,
+    gone: [..._everSeen].filter(k => !here.has(k)),
     boards: State.boards.map(b => ({
       id: b.id, name: b.name, layerCount: b.layerCount || 2,
       // `_fp` is a RUNTIME footprint cache — strip it (like serializeProject) so undo
@@ -472,6 +523,7 @@ function applySnapshot(json){
   // which page we are LOOKING at right now — a snapshot carries its own boardIdx, so an
   // undo can move us to a different page (see Boards.adoptPageChange below)
   const prevBoardId = (State.boards[State.boardIdx] || State.boards[0] || {}).id;
+  const photosBefore = _photoState();
   State.pxPerMm = s.pxPerMm;
   State.viaR = s.viaR || 8;
   State.viaHole = s.viaHole || 3.6;
@@ -486,7 +538,9 @@ function applySnapshot(json){
   State.nets = s.nets;
   State.xlinks = s.xlinks || [];
   State.bomColumns = s.bomColumns || [];
-  State._id = s._id;
+  // never rewind the id counter: pages and layers added after the snapshot stay, and the next
+  // object would get the id of one of them (two layers with one id share one stored photo)
+  State._id = Math.max(State._id || 1, s._id || 1);
   State.refCounters = s.refCounters;
 
   /* rebuild the boards from the snapshot. Live layer OBJECTS are reused (they hold the
@@ -494,21 +548,14 @@ function applySnapshot(json){
      resurrected from the image vault. Boards/layers created AFTER the snapshot are kept
      (page & layer membership is not undone — matches the old layer semantics). */
   const liveLayers = new Map(allOf("layers").map(l => [l.id, l]));
-  const liveBoards = new Map(State.boards.map(b => [b.id, b]));
-  const snapBoardIds = new Set(s.boards.map(b => b.id));
+  const liveBoards = State.boards;
   State.boards = s.boards.map(sb => {
     const metas = sb.layersMeta || [];
     const layers = metas.map(m => {
-      let l = liveLayers.get(m.id);
-      if (!l) l = { img: null, dataURL: "", tiles: null };
-      else liveLayers.delete(m.id);
-      Object.assign(l, m);
-      // swap the bitmap back to the version this snapshot captured (undo of crop/deskew)
-      if (m.imgId != null && _imgVault.has(m.imgId)){
-        const v = _imgVault.get(m.imgId);
-        l.img = v.img; l.dataURL = v.dataURL; l.tiles = v.tiles;
-      }
-      return l;
+      const l = liveLayers.get(m.id);
+      if (!l) return _reviveLayer(m);
+      liveLayers.delete(m.id);
+      return _restoreLayer(l, m);   // also swaps the bitmap back (undo of crop/deskew/replace)
     });
     const comps = sb.components || [];
     comps.forEach(c => { c._fp = null; });   // snapshots no longer carry _fp — regenerate on demand
@@ -516,21 +563,21 @@ function applySnapshot(json){
              layers, components: comps, vias: sb.vias || [], traces: sb.traces || [],
              notes: sb.notes || [], schWires: sb.schWires || [], schLabels: sb.schLabels || [] };
   });
-  // layers added after this snapshot → keep them on their (surviving) board
-  for (const [id, l] of liveLayers){
-    let target = null;
-    for (const [bid, ob] of liveBoards)
-      if (ob.layers && ob.layers.some(x => x.id === id)){ target = State.boards.find(b => b.id === bid); break; }
-    (target || State.boards[State.boardIdx] || State.boards[0]).layers.push(l);
+  // what the snapshot doesn't know: layers and boards added after it stay (a layer always on its
+  // own board), those that were already deleted when it was taken go again — see _everSeen
+  const gone = new Set(s.gone || []);
+  for (const ob of liveBoards){
+    const added = ob.layers.filter(l => liveLayers.has(l.id) && !gone.has("l" + l.id));
+    const board = State.boards.find(b => b.id === ob.id);
+    if (board) board.layers.push(...added);
+    else if (!gone.has("p" + ob.id)){ ob.layers = added; State.boards.push(ob); }
   }
-  // boards added after this snapshot → keep them untouched
-  for (const [bid, ob] of liveBoards)
-    if (!snapBoardIds.has(bid)) State.boards.push(ob);
   const idx = Math.max(0, Math.min(State.boards.length - 1, s.boardIdx || 0));
   State.boardIdx = idx;
   const b = State.boards[idx];
   for (const col of BOARD_COLS) State[col] = b[col];
   State.layerCount = b.layerCount || 2;
+  _historyChanged(photosBefore);
   if (typeof Boards !== "undefined" && Boards.refreshTabs) Boards.refreshTabs();
   if (typeof Boards !== "undefined" && Boards.adoptPageChange) Boards.adoptPageChange(prevBoardId);
 }
@@ -565,6 +612,17 @@ function selectiveUndo(i){
   // stays a single clean "revert: <action>".
   pushUndo("revert: " + entry.label.replace(/^revert:\s*/, ""));
   Undo.stack[Undo.stack.length - 1].isRevert = true;
+  const photosBefore = _photoState();
+  // a page deleted by that action comes back first — its parts would otherwise be restored onto
+  // the page being viewed
+  for (const sb of before.boards){
+    if (after.boards.some(b => b.id === sb.id) || State.boards.some(b => b.id === sb.id)) continue;
+    const at = Math.min(before.boards.indexOf(sb), State.boards.length);
+    State.boards.splice(at, 0, { id: sb.id, name: sb.name || "PCB", layerCount: sb.layerCount || 2,
+      layers: (sb.layersMeta || []).map(_reviveLayer), components: [], vias: [], traces: [],
+      notes: [], schWires: [], schLabels: [] });
+    if (at <= State.boardIdx) State.boardIdx++;   // keep viewing the same page
+  }
   // flatten a snapshot collection across its boards: id → {o, bid} (nets are global)
   const flat = (s, col) => {
     const m = new Map();
@@ -612,11 +670,15 @@ function selectiveUndo(i){
     return m;
   };
   const bl = flatMeta(before), al = flatMeta(after);
+  // (showing/hiding a layer is no edit of its image: alone it must not roll back later ones)
+  const edit = ({ visible, opacity, ...rest }) => JSON.stringify(rest);
   for (const [id, bo] of bl){
     const ao = al.get(id);
     if (ao && JSON.stringify(ao) === JSON.stringify(bo)) continue;
     const l = getLayer(id);
-    if (l) Object.assign(l, bo);
+    if (!l) continue;
+    if (ao && edit(ao) === edit(bo)){ l.visible = bo.visible; l.opacity = bo.opacity; }
+    else _restoreLayer(l, bo);
   }
   // board-wide scalar settings (mirror the list diffSnapshots reports)
   for (const k of ["pxPerMm","viaR","viaHole","traceW","compView","traceView",
@@ -637,6 +699,8 @@ function selectiveUndo(i){
   if (idx >= 0) Undo.stack.splice(idx, 1); // the action is gone from the timeline
   allOf("components").forEach(c => c._fp = null);
   pruneNets();
+  _historyChanged(photosBefore);
+  if (typeof Boards !== "undefined" && Boards.refreshTabs) Boards.refreshTabs();
   return true;
 }
 
@@ -813,9 +877,25 @@ function fitBitmapTo(img, w, h){
   return cv;
 }
 
+/* The id counter a loaded project may go on with: above every id it uses. Builds up to 74 rolled
+   the counter back on undo, so there are saved projects whose counter lags behind their objects. */
+function _nextFreeId(s){
+  let next = s._id || 1;
+  const see = (o) => { if (o && Number.isFinite(o.id) && o.id >= next) next = o.id + 1; };
+  for (const list of [s.nets, s.xlinks, s.boards]) (list || []).forEach(see);
+  for (const b of (s.boards || [])) for (const col of BOARD_COLS) (b[col] || []).forEach(see);
+  return next;
+}
+/* …and for the same reason a page or layer whose id is already taken gets a new one */
+function _uniqueIds(){
+  const taken = new Set();
+  return (id) => { if (id == null || taken.has(id)) id = nextId(); taken.add(id); return id; };
+}
+
 function loadProject(json, done){
   const s = _wrapLegacyBoards(JSON.parse(json));
   if (s.app !== "pcb-reveng") throw new Error("Not a PCB RevEng project file");
+  _replaceBoard();
   State.pxPerMm = s.pxPerMm || 10;
   State.viaR = s.viaR || 8;
   State.viaHole = s.viaHole || 3.6;
@@ -827,7 +907,7 @@ function loadProject(json, done){
   State.copperOz = s.copperOz || 1;
   State.copperOzInner = s.copperOzInner || 0.5;
   State.focusDim = (s.focusDim != null) ? s.focusDim : 0.16;
-  State._id = s._id || 1;
+  State._id = _nextFreeId(s);
   State.refCounters = s.refCounters || {};
   State.nets = s.nets || [];
   State.xlinks = s.xlinks || [];
@@ -836,14 +916,16 @@ function loadProject(json, done){
   State.exportArrange = typeof s.exportArrange === "string" ? s.exportArrange : "";
   if (typeof Sch !== "undefined" && Sch.clearSelection){ Sch.clearSelection(); Sch._entered = false; }   // stale refs point at the old project's wires; re-fit the sheet to the new board
   Undo.stack.length = 0; Undo.redo.length = 0;
+  _everSeen.clear();
   _imgVault.clear(); _imgVaultSeq = 1;   // fresh project → drop any cached bitmaps
   if (typeof Boards !== "undefined" && Boards.resetCameras) Boards.resetCameras();   // page ids repeat across projects
 
   // rebuild every page; each board carries its own layer list (bytes load async below)
+  const pageId = _uniqueIds(), layerId = _uniqueIds();
   State.boards = (s.boards || []).map((sb, bi) => {
     const comps = sb.components || [];
     comps.forEach(c => { c._fp = null; });  // drop any persisted footprint cache → regenerate from fpId+fpParams
-    return { id: sb.id != null ? sb.id : bi, name: sb.name || ("PCB " + (bi + 1)),
+    return { id: pageId(sb.id), name: sb.name || ("PCB " + (bi + 1)),
              layerCount: sb.layerCount || 2,
              layers: [], components: comps, vias: sb.vias || [], traces: sb.traces || [],
              notes: sb.notes || [], schWires: sb.schWires || [], schLabels: sb.schLabels || [] };
@@ -867,7 +949,7 @@ function loadProject(json, done){
   if (!pending){ done && done(); return; }
   const settle = () => { if (--pending === 0 && done) done(); };
   for (const [board, m] of jobs){
-    const layer = { ...m, img: null };
+    const layer = { ...m, id: layerId(m.id), img: null };
     board.layers.push(layer);
     if (m.url){
       // hosted layer — reload live from its URL. Try CORS first (keeps the canvas
@@ -905,6 +987,7 @@ function loadProject(json, done){
 }
 
 function resetProject(){
+  _replaceBoard();
   State.pxPerMm = 10;
   State.layerCount = 2;
   State.viaR = 5;      // 1 mm Ø
@@ -932,6 +1015,7 @@ function resetProject(){
   State.refCounters = {};
   if (typeof Boards !== "undefined" && Boards.refreshTabs) Boards.refreshTabs();
   Undo.stack.length = 0; Undo.redo.length = 0;
+  _everSeen.clear();
   _imgVault.clear(); _imgVaultSeq = 1;   // no undo history → cached bitmaps are unreachable
   if (typeof Boards !== "undefined" && Boards.resetCameras) Boards.resetCameras();   // page ids restart at 1 here
 }

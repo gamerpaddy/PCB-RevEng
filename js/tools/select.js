@@ -339,25 +339,21 @@ function objNetId(obj){
    · scope "all"  → rename the whole current net (every pad/via/trace on it). Also the
                     natural path when the net has a single member.
    Returns false when blocked by net protection. */
-/* a pin's net just changed: schematic wires anchored to it may carry the OLD netId —
-   clear it so schWireNet() re-derives their net from the anchors (otherwise the wire
-   keeps rendering the old net, ghost-keeps it alive through pruneNets, and trips the
-   spurious "different net — touching but won't connect" warnings) */
-function releasePinWireNets(compId, pinIdx){
-  if (!State.schWires) return;
-  for (const w of State.schWires)
-    if ((w.a && w.a.comp === compId && w.a.pin === pinIdx) ||
-        (w.b && w.b.comp === compId && w.b.pin === pinIdx)) w.netId = null;
+/* Put pins [{comp, pinIdx}] on a net, or on none (null). Every way for the user to change the net of
+   single pins goes through here, because the schematic wires at those pins were drawn for the net they
+   had: they have to follow or come off (schReleasePins). Left alone they keep the old net alive through
+   pruneNets, and a wire whose two pins are on different nets joins both in the exported schematic. */
+function setPinNets(pins, netId){
+  const was = pins.map(p => ({ comp: p.comp, pinIdx: p.pinIdx, was: p.comp.pins[p.pinIdx].netId || null }));
+  for (const p of was) p.comp.pins[p.pinIdx].netId = netId;
+  schReleasePins(was);
 }
 
 function assignNetToObject(obj, name, scope){
   name = (name || "").trim();
   scope = scope || "all";
   const setId = (id) => {
-    if (obj.type==="pin"){
-      obj.comp.pins[obj.pinIdx].netId = id;
-      releasePinWireNets(obj.comp.id, obj.pinIdx);
-    }
+    if (obj.type==="pin") setPinNets([obj], id);
     else if (obj.type==="via") obj.via.netId = id;
     else obj.trace.netId = id;
   };
@@ -404,7 +400,7 @@ function assignNetToConnected(obj, name){
   const { traces, vias, pads } = connectedCluster(obj);
   for (const t of traces) t.netId = nid;
   for (const v of vias)   v.netId = nid;
-  for (const { comp, pinIdx } of pads){ comp.pins[pinIdx].netId = nid; releasePinWireNets(comp.id, pinIdx); }
+  setPinNets(pads, nid);
   pruneNets();
 }
 
@@ -435,17 +431,7 @@ function applyNetRename(obj, name, done){
     if (scope === "connected"){
       assignNetToConnected(obj, name);
     } else if (!name && scope === "all"){                 // clear EVERY object on the current net
-      // Project-wide, like mergeNets/renameNet: nets are global and the count this dialog
-      // offers ("clear whole net (7)") comes from netMembers(), which spans every PCB page.
-      // Clearing only State.* left the off-page members assigned — so the net survived
-      // pruneNets() and the button delivered fewer objects than it promised.
-      if (oldId){
-        for (const c of allOf("components")) for (const p of c.pins) if (p.netId === oldId) p.netId = null;
-        for (const v of allOf("vias"))     if (v.netId === oldId) v.netId = null;
-        for (const t of allOf("traces"))   if (t.netId === oldId) t.netId = null;
-        for (const w of allOf("schWires")) if (w.netId === oldId) w.netId = null;
-        pruneNets();
-      }
+      if (oldId) clearNetEverywhere(oldId);
     } else if (!assignNetToObject(obj, name, scope)){
       cancelUndo();
     }
@@ -464,6 +450,18 @@ function applyNetRename(obj, name, done){
   });
 }
 
+/* Take a net off every object that carries it. Project-wide, like mergeNets/renameNet: nets
+   are global and the count offered with it ("clear whole net (7)") comes from netMembers(),
+   which spans every PCB page. Clearing only State.* left the off-page members assigned — so
+   the net survived pruneNets() and the command delivered fewer objects than it promised. */
+function clearNetEverywhere(netId){
+  for (const c of allOf("components")) for (const p of c.pins) if (p.netId === netId) p.netId = null;
+  for (const v of allOf("vias"))     if (v.netId === netId) v.netId = null;
+  for (const t of allOf("traces"))   if (t.netId === netId) t.netId = null;
+  for (const w of allOf("schWires")) if (w.netId === netId) w.netId = null;
+  pruneNets();
+}
+
 /* clear a pad/via/trace's net with a FIXED scope (context-menu items) — no scope dialog.
    scope "one" detaches just this object, "all" clears every object on the net. */
 function clearNetScope(obj, scope){
@@ -475,15 +473,8 @@ function clearNetScope(obj, scope){
     if (!confirm("Clear the whole net “" + nm + "”?\nThis removes the net from " + cnt + " object" + (cnt === 1 ? "" : "s") + " (undoable).")) return;
   }
   pushUndo(scope === "all" ? "clear whole net" : "clear net");
-  if (scope === "all"){
-    for (const c of State.components) for (const p of c.pins) if (p.netId === oldId) p.netId = null;
-    for (const v of State.vias)   if (v.netId === oldId) v.netId = null;
-    for (const t of State.traces) if (t.netId === oldId) t.netId = null;
-    for (const w of State.schWires) if (w.netId === oldId) w.netId = null;
-  } else if (!assignNetToObject(obj, "", "one")){
-    cancelUndo(); return;
-  }
-  pruneNets();
+  if (scope === "all") clearNetEverywhere(oldId);
+  else if (!assignNetToObject(obj, "", "one")){ cancelUndo(); return; }
   UI.refreshNets(); UI.refreshInspector(); requestRender();
 }
 
@@ -608,7 +599,7 @@ function checkMoveOverlaps(comp){
       }
     }
     for (const v of State.vias)
-      if (pinEdgeDist(comp, fpin, v.x, v.y) <= (v.r||State.viaR) + 1) hitNet(v.netId, "via");
+      if (padTouchesVia(comp, fpin, v)) hitNet(v.netId, "via");   // a blind via may end before this pad's side
     for (const t of State.traces){
       // a trace is copper on a single side — ignore unless the pad reaches that side
       if (!(myThru || t.side === comp.side)) continue;

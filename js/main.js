@@ -60,8 +60,7 @@ function wireToolbar(){
 
   $("#btn-new").addEventListener("click", ()=>{
     if (!confirm("Start a new project? Unsaved work will be lost.")) return;
-    resetProject(); UI.select(null); UI.activeLayerId = null;
-    if (typeof projSetActive === "function") projSetActive(null);   // a new board belongs to no project (autosaves to the Autosave slot)
+    resetProject(); UI.select(null); UI.activeLayerId = null;   // (belongs to no project: autosaves to the Autosave slot)
     if (Autosave.ready){ storeDel("autosave"); storeDel("autosave_imgs"); storeDel("autosave_undo"); storeDel("autosave_meta"); }
     Autosave.dirty = false; Autosave.lastSaved = null; updateSaveStatus();
     UI.rebuildSideSelect(); syncSettings();
@@ -592,6 +591,7 @@ function wireCanvas(){
         const k = e.deltaY < 0 ? 1.02 : 1/1.02;
         if (l.warp){ l.warp.a*=k; l.warp.b*=k; l.warp.c*=k; l.warp.d*=k; }
         else l.scale *= k;
+        markDirty();
         UI.refreshLayerList(); requestRender();
       }
       return;
@@ -647,7 +647,7 @@ function showCanvasContextMenu(cx, cy, w){
       items.push({ label:"Clear net at selected", action:()=>clearNetScope(h, "one") });
       items.push({ label:"Clear whole net “"+nn+"”", action:()=>clearNetScope(h, "all") });
     }
-    items.push({ label: p.nc ? "Unset no-connect" : "Mark no-connect (NC)", action:()=>{ pushUndo("pin NC"); p.nc=!p.nc; if(p.nc){ p.netId=null; releasePinWireNets(c.id, h.pinIdx); } pruneNets(); UI.refreshNets(); UI.refreshInspector(); requestRender(); } });
+    items.push({ label: p.nc ? "Unset no-connect" : "Mark no-connect (NC)", action:()=>{ pushUndo("pin NC"); p.nc=!p.nc; if(p.nc) setPinNets([h], null); pruneNets(); UI.refreshNets(); UI.refreshInspector(); requestRender(); } });
     // visual pad editor — drag handles to resize / move this pad (free & generated alike)
     items.push({ sep:true });
     items.push({ label:"Edit pad size / position (drag)", action:()=>enterPadEdit(c, h.pinIdx) });
@@ -772,6 +772,7 @@ function wireKeyboard(){
           UI.autoXrayForLayer(l);   // viewing the X-ray image turns on X-ray view
           UI.toast("Viewing layer “" + l.name + "” (" + (SIDE_LABELS[l.side]||l.side) + ")");
         }
+        markDirty();   // which layers show is part of the saved project
         UI.refreshLayerList(); requestRender();
       }
       return;
@@ -895,6 +896,7 @@ function viewSideImage(side){
     if (match && !found) found = l;
   }
   if (found){ UI.activeLayerId = found.id; found.opacity = Math.max(found.opacity, 0.9); }
+  markDirty();
   UI.refreshLayerList();
 }
 
@@ -907,6 +909,7 @@ function blankView(rightPane){
     UI.toast((which==="right"?"Right":"Left") + " view → no image (black)");
   } else {
     for (const l of State.layers) l.visible = false;
+    markDirty();
     UI.refreshLayerList();
     UI.toast("View → no image (black)");
   }
@@ -969,7 +972,7 @@ function wireDialogs(){
     const orig = State.boardIdx;
     const arrange = $("#export-arrange").value;
     const safe = (s) => (s || "page").replace(/[^\w.-]+/g, "_");
-    const files = [], used = new Set();
+    const files = [], used = new Set(), clash = [];
     try {
       State.boards.forEach((b, i) => {
         setActiveBoard(i);
@@ -977,9 +980,11 @@ function wireDialogs(){
         while (used.has(name)) name = "schematic-" + safe(b.name) + "_" + n++;
         used.add(name);
         files.push({ name: name + ".kicad_sch", text: netlistFor("sch", arrange).text });
+        if (arrange === "manual" && schClashNotes().length) clash.push(b.name);
       });
     } finally {
       setActiveBoard(orig);   // the export walk must never leave us on another page
+      Sch.invalidate();       // …nor the editor with another page's symbols
       requestRender();
     }
     const blob = makeZipBlob(files);
@@ -990,6 +995,7 @@ function wireDialogs(){
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
     UI.toast("Exported " + files.length + " schematic pages");
+    if (clash.length) UI.warn("Different nets touch in the schematic of " + clash.join(", ") + " — open the Export dialog on that page for details");
   });
   $("#bom-addcol").addEventListener("click", ()=> UI.addBomColumn());
   $("#bom-export").addEventListener("click", ()=>{
@@ -1315,11 +1321,11 @@ function importOptions(file){
   reader.readAsText(file);
 }
 
-/* anything on the board worth a "this replaces your work" confirm? */
-function boardHasContent(){
-  return !!(State.components.length || State.traces.length || State.vias.length ||
-            State.layers.length || State.notes.length);
-}
+/* anything in the project — on ANY page — worth a "this replaces your work" confirm? */
+const CONTENT_COLS = ["components", "traces", "vias", "layers", "notes"];
+function boardHasContent(){ return CONTENT_COLS.some(col => allOf(col).length); }
+/* anything to see on the page being viewed? */
+function pageHasContent(){ return CONTENT_COLS.some(col => State[col].length); }
 
 function openProjectFile(file){
   if (/\.(brd|cad)$/i.test(file.name)){ importBoardFile(file); return; }
@@ -1331,13 +1337,12 @@ function openProjectFile(file){
         UI.activeLayerId = State.layers[0]?.id ?? null;
         UI.ensureVisibleLayer();   // all-hidden board (e.g. saved by a multiplayer guest) → show layer 1
         UI.select(null);
-        if (typeof projSetActive === "function") projSetActive(null);   // a file-opened board belongs to no project yet
         UI.rebuildSideSelect(); syncSettings();
         UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
         zoomToFit();
-        markImagesDirty(); // adopt the loaded project (incl. images) into the autosave slot
         UI.toast("Project loaded — " + State.components.length + " components, " + State.nets.length + " nets");
       });
+      markImagesDirty(); // adopt the loaded project (incl. images) into the autosave slot
     } catch (err){
       alert("Could not open file: " + err.message);
     }
@@ -1377,7 +1382,6 @@ function importBoardFile(file){
     catch (err){ alert("Could not import board: " + err.message); return; }
     UI.activeLayerId = null;
     UI.select(null);
-    if (typeof projSetActive === "function") projSetActive(null);   // an imported boardview belongs to no project yet
     UI.rebuildSideSelect(); syncSettings();
     UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
     zoomToFit();

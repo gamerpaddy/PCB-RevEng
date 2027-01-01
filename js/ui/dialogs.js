@@ -42,17 +42,18 @@ UI.openExport = (opts) => {
     else { svg.style.display = "none"; svg.innerHTML = ""; }
     // only KiCad exports carry footprints, so only warn for those formats
     const missing = (fmt === "kicad" || fmt === "sch") ? missingKicadFootprints() : null;
+    const clash = isSch && arrange === "manual" ? schClashNotes() : [];   // only this arrangement writes the drawn wires
+    let html = clash.length ? "<b>⚠ Different nets touch in the schematic:</b><br>" + clash.map(escAttr).join("<br>") : "";
     if (missing && missing.length){
       const shown = missing.slice(0, 25);
-      warn.innerHTML = "<b>⚠ " + missing.length + " footprint" + (missing.length>1?"s":"") +
+      html += (html && "<br>") + "<b>⚠ " + missing.length + " footprint" + (missing.length>1?"s":"") +
         " not found in the KiCad library list:</b><br>" +
         shown.map(m => escAttr(m.ref) + " → " + escAttr(m.footprint)).join("<br>") +
         (missing.length > shown.length ? "<br>… and " + (missing.length - shown.length) + " more" : "") +
         "<br><span class=\"export-warn-hint\">Fix the KiCad footprint field on these parts, or they will not load in Pcbnew.</span>";
-      warn.style.display = "";
-    } else {
-      warn.style.display = "none";
     }
+    warn.innerHTML = html;
+    warn.style.display = html ? "" : "none";
   };
   $("#export-format").onchange = () => { UI.rememberExport(); update(); };
   $("#export-arrange").onchange = () => { UI.rememberExport(); update(); };

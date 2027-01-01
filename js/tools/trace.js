@@ -83,10 +83,16 @@ function finishTrace(endSnap){
       const keepId = choice === "toB" ? bId : aId, dropId = choice === "toB" ? aId : bId;
       pushUndo();                                  // snapshot BEFORE the merge mutates nets
       const merged = mergeNets(keepId, dropId);    // null only if BOTH are protected
-      const netId = (merged === null) ? keepId : merged;
-      if (merged === null) UI.toast("⚠ " + getNet(keepId).name + " / " + getNet(dropId).name + " are protected — NOT merged");
-      else UI.toast("Merged nets → " + getNet(netId).name);
-      completeTrace(pts, sSnap, endSnap, netId, {});
+      if (merged === null){
+        // refused → don't draw it: the trace can only carry one of the two nets, and attaching
+        // it would move the other pad over to that net — the very merge that was just refused
+        cancelUndo();
+        UI.toast("⚠ " + aName + " / " + bName + " are protected — NOT merged, trace not drawn");
+        cancelTrace();
+        return;
+      }
+      UI.toast("Merged nets → " + getNet(merged).name);
+      completeTrace(pts, sSnap, endSnap, merged, {});
     });
     return;   // async — the trace is finalized inside the callback
   }
@@ -98,14 +104,14 @@ function finishTrace(endSnap){
 
 /* Finalize a drawn trace once its net is decided (pushUndo already fired):
    attach the endpoints to their pads/vias, weld into any touching same-side trace,
-   and join crossings. `opts.skipAttach` (the "Ignore" merge choice) leaves both
-   endpoint pads on their own nets — only the trace itself takes `netId`. */
+   and join crossings. `opts.skipAttach` (the "Ignore" merge choice) leaves whatever is at
+   both ends alone — pads and vias keep their nets, and traces aren't welded into (that would
+   pull them onto `netId`) — so the drawn trace stays a separate piece on a net of its own. */
 function completeTrace(pts, sSnap, endSnap, netId, opts){
   opts = opts || {};
-  if (!opts.skipAttach){
-    applyAttach(sSnap, netId);
-    applyAttach(endSnap, netId);
-  }
+  if (opts.skipAttach) sSnap = endSnap = null;
+  applyAttach(sSnap, netId);
+  applyAttach(endSnap, netId);
   const trace = weldOrCreateTrace(pts, Tools.traceSide, netId, sSnap, endSnap);
   Tools.tracePts = null; Tools.traceStartSnap = null; Tools.traceWidth = null;
   UI.setHint(TOOL_HINTS.trace);
@@ -510,8 +516,14 @@ function connectVertToSnap(trace, snap, vi){
           undo(); UI.select(null); UI.refreshNets(); UI.refreshInspector(); requestRender();
           UI.toast("Move undone"); return;
         }
-        // protected pair: keep the trace's own net, nets stay separate (warned already)
-        finish(blocked ? tNet : survived, blocked ? "Anchor moved — protected nets not merged" : null);
+        if (blocked){
+          // protected pair: the anchor stays where it was dropped, but it isn't wired up — neither
+          // side takes the other's net, so the checker can report the conflict
+          pruneNets(); UI.refreshNets();
+          UI.toast("⚠ Anchor moved — protected nets NOT merged, they now touch");
+          requestRender(); return;
+        }
+        finish(survived);
       });
     return;
   }

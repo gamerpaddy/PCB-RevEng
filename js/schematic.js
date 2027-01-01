@@ -468,14 +468,113 @@ function schFreeDir(arms, prefs){
   return null;
 }
 
+/* a wire's bounding box, larger by the 0.05 mm within which things count as touching: most pairs of wires
+   are nowhere near each other, and this tells so without looking at their legs */
+function schWireBox(w){
+  const x = w.points.map(p => p.x), y = w.points.map(p => p.y);
+  return { lx: Math.min(...x) - 0.05, hx: Math.max(...x) + 0.05, ly: Math.min(...y) - 0.05, hy: Math.max(...y) + 0.05 };
+}
+
+/* Where this page, written out as drawn, would join two different nets. KiCad and EasyEDA go by
+   geometry: whatever shares a point — pin tips, wire ends, corners — is one net there, no matter what
+   it is called here, and so is whatever runs through a junction dot. Normally there is nothing to find:
+   the wire tool refuses such a wire, and a pin whose net is changed takes its wires along or off
+   (schReleasePins). What remains are netless pins that were wired first and then got another net on the
+   board, wires dropped on the corner or the junction of a foreign one, symbols pushed together pin on
+   pin — and projects saved by older builds. Returns
+     { wires: Map(wire -> [net, other net…])   drawn red in the editor, left out of the exports,
+       pins:  [[{comp,pin}, {comp,pin}]] }     pins of different nets on one point. */
+function schNetClashes(){
+  const geo = Sch.geo(), out = { wires: new Map(), pins: [] };
+  const parts = new Map(State.components.map(c => [c.id, c]));
+  const netOf = (an) => { const c = an && parts.get(an.comp); return (c && c.pins[an.pin] || {}).netId || null; };
+  const own = (w) => w.netId || netOf(w.a) || netOf(w.b);
+  const at = (p) => p.x.toFixed(2) + "," + p.y.toFixed(2);      // the precision the files are written in
+  const root = new Map(), net = new Map();                      // joined points share a root, the root knows their net
+  const find = (k) => { while (root.has(k)) k = root.get(k); return k; };
+  const first = new Map();                                      // point -> the first pin found there
+  for (const c of State.components){
+    for (let i = 0; i < c.pins.length; i++){
+      const id = c.pins[i].netId, p = id && schPinPos(c, i, geo); if (!p) continue;
+      const k = at(p), q = { comp: c, pin: i };
+      if (!first.has(k)){ first.set(k, q); net.set(k, id); }
+      else if (net.get(k) !== id) out.pins.push([first.get(k), q]);
+    }
+  }
+  // wires between two pins come first: where two wires collide, the one with the loose end is at fault
+  const wires = State.schWires.filter(w => w.points && w.points.length > 1).sort((v, w) => (!v.a + !v.b) - (!w.a + !w.b));
+  const box = new Map(wires.map(w => [w, schWireBox(w)]));
+  const apart = (a, b) => a.lx > b.hx || b.lx > a.hx || a.ly > b.hy || b.ly > a.hy;
+  const done = [], others = new Map();                          // the wires that fit in so far · each one's neighbours on other nets
+  for (const w of wires){
+    const pts = w.points.slice(), by = done.filter(v => !apart(box.get(v), box.get(w)));
+    // a wire without a net gets a junction with every wire it meets (see schJunctionPoints)
+    for (const v of by) if ((!own(v) || !own(w)) && schWireContacts(v, w).length) pts.push(v.points[0]);
+    const ks = [...new Set(pts.map(p => find(at(p))))];
+    const nets = new Set([own(w), netOf(w.a), netOf(w.b), ...ks.map(k => net.get(k))].filter(Boolean));
+    if (nets.size > 1){ out.wires.set(w, [...nets]); continue; }
+    for (const k of ks.slice(1)) root.set(k, ks[0]);
+    for (const n of nets) net.set(ks[0], n);
+    done.push(w); others.set(w, []);
+    for (const v of by) if (own(v) && own(w) && own(v) !== own(w)){ others.get(v).push(w); others.get(w).push(v); }
+  }
+  // hidden under wires of other nets from end to end, a wire can't even be named
+  for (const w of done){
+    const by = others.get(w).filter(v => !out.wires.has(v)), v = by.find(v => schWireOnPoint(w.points[0], null, [v]));
+    if (v && !schFreeSpotOn(w, w.points[0], by)) out.wires.set(w, [own(w), own(v)]);
+  }
+  // a foreign wire running straight through a junction
+  for (const j of schJunctionPoints(done.filter(w => !out.wires.has(w)))){
+    const n = net.get(find(at(j)));
+    for (const w of done){
+      const b = box.get(w);
+      if (j.x < b.lx || j.x > b.hx || j.y < b.ly || j.y > b.hy) continue;
+      if (n && own(w) && own(w) !== n && schWireOnPoint(j, null, [w])) out.wires.set(w, [own(w), n]);
+    }
+  }
+  // a pin no wire reaches gets its name on the tip, and KiCad joins a name with everything that runs
+  // beneath it as soon as that is more than one leg (a single wire passing over the pin stays apart)
+  for (let n = -1; n !== out.wires.size; ){
+    n = out.wires.size;
+    const use = done.filter(w => !out.wires.has(w));
+    const wired = new Set(use.flatMap(w => [w.a, w.b]).filter(Boolean).map(an => an.comp + ":" + an.pin));
+    for (const [k, q] of first){
+      if (wired.has(q.comp.id + ":" + q.pin)) continue;
+      const p = schPinPos(q.comp, q.pin, geo), id = q.comp.pins[q.pin].netId, legs = [];
+      for (const w of use){
+        const b = box.get(w);
+        if (p.x < b.lx || p.x > b.hx || p.y < b.ly || p.y > b.hy) continue;
+        for (let i = 1; i < w.points.length; i++) if (distToSeg(p.x, p.y, w.points[i-1], w.points[i]) <= 0.05) legs.push(w);
+      }
+      if (legs.length > 1) for (const w of new Set(legs)){
+        const r = find(at(w.points[0])), m = net.get(r), s = find(k);
+        if (m && m !== id){ out.wires.set(w, [m, id]); continue; }
+        if (r !== s) root.set(r, s);
+        net.set(s, id);
+      }
+    }
+  }
+  return out;
+}
+
+/* the same in words, one line each — for the export dialog */
+function schClashNotes(){
+  const { wires, pins } = schNetClashes();
+  const nm = (id) => (getNet(id) || {}).name || "?";
+  const pn = (q) => q.comp.ref + "." + q.comp.pins[q.pin].num + " (" + nm(q.comp.pins[q.pin].netId) + ")";
+  return [...wires.values()].map(n => "A wire ties " + n.map(nm).join(" to ") + " — it is left out (drawn red in the Schematic tab)")
+    .concat(pins.map(([p, q]) => pn(p) + " and " + pn(q) + " touch — that joins the two nets, move one of the symbols"));
+}
+
 /* every wire the schematic exports write out: everything drawn — INCLUDING wires with an open (free)
-   end, e.g. a stub off a pin that ends in a net label. Only wires with no length at all (every point
-   on one spot) are skipped, there is nothing to write for them. */
+   end, e.g. a stub off a pin that ends in a net label. Skipped are only wires with no length at all
+   (every point on one spot), there is nothing to write for them, and wires that would tie two
+   different nets together (schNetClashes) — their pins are then named by labels like unwired ones. */
 function schExportWires(){
-  const out = [];
+  const out = [], clash = schNetClashes().wires;
   for (const w of State.schWires){
     const pts = w.points;
-    if (!pts || pts.length < 2) continue;
+    if (!pts || pts.length < 2 || clash.has(w)) continue;
     if (!pts.some(p => Math.abs(p.x - pts[0].x) > 0.001 || Math.abs(p.y - pts[0].y) > 0.001)) continue;
     out.push(w);
   }
@@ -490,7 +589,8 @@ function schExportWires(){
        free: [{netId,x,y,dir,auto,lab?}]  labels written at a point (schematic mm; dir = text
                               direction, y-up degrees): the MANUAL labels the user placed, plus an
                               auto label per wired run when it is really needed }.
-   Rules: a net drawn as ONE connected run needs no label at all; a net in several pieces gets one
+   Rules: a net drawn as ONE connected run needs no label at all, unless it goes on where this sheet
+   doesn't show it (another PCB page, a part not placed yet); a net in several pieces gets one
    label per wired piece (at an open wire end first, else a wire corner, else any wire end — never
    on every pin) so KiCad still
    joins them by name; a piece the user already labelled by hand gets no auto label; bare pins that
@@ -514,14 +614,15 @@ function schExportLabelPlan(wires, geo){
     manual.push({ lab, an });
   }
 
-  // pins of the page that have no schematic position yet count as pieces of their own
-  const unplaced = new Map();
-  for (const c of State.components) if (!placed(c))
-    for (const p of c.pins) if (p.netId && !p.nc) unplaced.set(p.netId, (unplaced.get(p.netId) || 0) + 1);
+  // nets with more pins than this sheet draws: on parts of the page that have no schematic position
+  // yet, or on another PCB page — every page is a file of its own, and only the name ties them together
+  const shown = new Set(comps), elsewhere = new Set();
+  for (const c of allOf("components")) if (!shown.has(c))
+    for (const p of c.pins) if (p.netId && !p.nc) elsewhere.add(p.netId);
 
   for (const [nid, info] of conn){
     const clusters = info.clusters.filter(cl => cl.pins.length);
-    const needsNames = clusters.length + (unplaced.get(nid) || 0) > 1;
+    const needsNames = clusters.length > 1 || elsewhere.has(nid);
     for (const cl of clusters){
       if (!cl.wires.length) continue;                   // bare pins keep their pin-tip labels
       for (const q of cl.pins) plan.skip.add(q.key);
@@ -544,16 +645,40 @@ function schExportLabelPlan(wires, geo){
     } else {
       fallback = schFreeDir(schArmsAt(an, wires, geo)) || 0;
     }
-    plan.free.push({ netId: an.netId, x: an.x, y: an.y, dir: schLabelDir(lab, fallback), auto: false, lab });
+    // put down where a wire of another net passes: written on the closest spot that is free
+    const on = an.w || wires.find(w => [w.a, w.b].some(q => q && q.comp === lab.comp && q.pin === lab.pin));
+    const spot = on && schForeignAt(an, on, wires) && schFreeSpotOn(on, an, wires) || an;
+    plan.free.push({ netId: an.netId, x: spot.x, y: spot.y, dir: schLabelDir(lab, fallback), auto: false, lab });
   }
   return plan;
+}
+
+/* does a wire of another net than `w` pass point p? No name may be written there: a label names every wire
+   beneath it, so it would join the two nets */
+function schForeignAt(p, w, wires){
+  const net = schWireNet(w);
+  return wires.some(v => { const n = v !== w && schWireNet(v); return n && net && n !== net && schWireOnPoint(p, null, [v]); });
+}
+
+/* the spot on wire `w` closest to p where a name can be written (see schForeignAt), or null */
+function schFreeSpotOn(w, p, wires){
+  let best = null;
+  for (let i = 1; i < w.points.length; i++){
+    const a = w.points[i-1], b = w.points[i], L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.round(L / 1.27));
+    for (let k = 0; k <= n; k++){
+      const q = { x: a.x + (b.x - a.x) * k / n, y: a.y + (b.y - a.y) * k / n }, d = Math.hypot(q.x - p.x, q.y - p.y);
+      if ((!best || d < best.d - 1e-6) && !schForeignAt(q, w, wires)) best = { x: q.x, y: q.y, d };
+    }
+  }
+  return best;
 }
 
 /* the best point on a wired run to hang an auto label. Priority:
      1. an OPEN wire end (free end: not on a pin, nothing else lands on it) — a label there reads as the
         name of the stub, and nothing is crowded;
      2. a wire CORNER (two arms, room to spare);
-     3. any other end / point (anchored ends, T-junctions and crowded spots score worse).
+     3. any other end / point (anchored ends, T-junctions and crowded spots score worse);
+     4. somewhere along a leg, when a wire of another net passes every end and corner.
    Within a tier horizontal text beats vertical. {x,y,dir} or null. */
 function schPickLabelSpot(clWires, allWires, geo){
   let best = null;
@@ -563,7 +688,7 @@ function schPickLabelSpot(clWires, allWires, geo){
       const p = pts[j];
       const arms = schArmsAt(p, allWires, geo);
       const dir = schFreeDir(arms);
-      if (dir == null) continue;
+      if (dir == null || schForeignAt(p, w, allWires)) continue;
       const end = j === 0 || j === pts.length - 1;
       const anchored = j === 0 ? !!w.a : (j === pts.length - 1 && !!w.b);
       const open = end && !anchored && !schWireOnPoint(p, w, allWires);
@@ -571,6 +696,10 @@ function schPickLabelSpot(clWires, allWires, geo){
       if (dir === 90 || dir === 270) score += 5;        // no horizontal room → vertical text, less nice
       if (!best || score < best.score) best = { x: p.x, y: p.y, dir, score };
     }
+  }
+  if (!best) for (const w of clWires){
+    const p = schFreeSpotOn(w, w.points[0], allWires);
+    if (p) return { x: p.x, y: p.y, dir: schFreeDir(schArmsAt(p, allWires, geo)) || 0 };
   }
   return best;
 }
@@ -593,8 +722,10 @@ function schFullyTouchingNets(comps, geo){
   return out;
 }
 
-/* same-net pin pairs that currently sit on the exact same point, where only ONE side
-   is in `moving` — captured at drag start so pulling them apart can leave a wire behind */
+/* same-net pin pairs that currently sit on the exact same point and involve a part in `moving` —
+   captured before a move so pulling them apart can leave a wire behind. Pairs where BOTH parts move
+   count too: a drag or a group rotation keeps them together (and schSpawnTouchWires then leaves them
+   alone), but Align shifts every part by its own amount. */
 function schTouchingPairs(moving){
   const geo = Sch.geo();
   const set = new Set(moving);
@@ -605,7 +736,8 @@ function schTouchingPairs(moving){
       const nid = c.pins[i].netId; if (!nid) continue;
       const p = schPinPos(c, i, geo); if (!p) continue;
       for (const o of State.components){
-        if (set.has(o) || typeof o.schX !== "number") continue;   // both moving → stay touching
+        if (o === c || typeof o.schX !== "number") continue;
+        if (set.has(o) && o.id < c.id) continue;                  // both moving → list the pair once
         for (let j = 0; j < o.pins.length; j++){
           if (o.pins[j].netId !== nid) continue;
           const q = schPinPos(o, j, geo); if (!q) continue;
@@ -618,21 +750,34 @@ function schTouchingPairs(moving){
   return out;
 }
 
-/* after a drag: touching pairs that were pulled apart get a real wire in their place
-   (part of the move's undo step — pushUndo already ran when the drag armed) */
+/* after a move: touching pairs that were pulled apart get a real wire in their place
+   (part of the move's undo step — pushUndo already ran when the drag armed). Where several pins
+   shared one point, only as many wires as it takes to keep them joined, nearest pins first — one
+   per pair would draw loops. */
 function schSpawnTouchWires(pairs){
   const geo = Sch.geo();
   let made = 0;
   const key = (an) => an.comp + ":" + an.pin;
-  for (const t of pairs){
-    const ca = getComp(t.a.comp), cb = getComp(t.b.comp);
-    if (!ca || !cb) continue;
-    const pa = schPinPos(ca, t.a.pin, geo), pb = schPinPos(cb, t.b.pin, geo);
-    if (!pa || !pb) continue;
-    if (Math.abs(pa.x - pb.x) < 0.02 && Math.abs(pa.y - pb.y) < 0.02) continue;   // still touching
-    if (State.schWires.some(w => w.a && w.b &&
-        ((key(w.a) === key(t.a) && key(w.b) === key(t.b)) ||
-         (key(w.a) === key(t.b) && key(w.b) === key(t.a))))) continue;            // already wired
+  const at = new Map();                         // "comp:pin" -> where the pin is now + its net
+  for (const t of pairs) for (const an of [t.a, t.b]){
+    const c = getComp(an.comp), p = c && schPinPos(c, an.pin, geo);
+    if (p) at.set(key(an), { x: p.x, y: p.y, netId: t.netId });
+  }
+  // pins still joined share a root: those on the same point, and those with a wire between them
+  const root = new Map();
+  const find = (k) => { while (root.has(k)) k = root.get(k); return k; };
+  const join = (j, k) => { j = find(j); k = find(k); if (j !== k) root.set(j, k); return j !== k; };
+  const pins = [...at.entries()];
+  pins.forEach(([j, p], i) => { for (const [k, q] of pins.slice(i + 1))
+    if (p.netId === q.netId && Math.abs(p.x - q.x) < 0.02 && Math.abs(p.y - q.y) < 0.02) join(j, k); });
+  for (const w of State.schWires){
+    const p = w.a && at.get(key(w.a)), q = w.b && at.get(key(w.b));
+    if (p && q && p.netId === q.netId) join(key(w.a), key(w.b));
+  }
+  const gap = (t) => { const p = at.get(key(t.a)), q = at.get(key(t.b)); return Math.abs(p.x - q.x) + Math.abs(p.y - q.y); };
+  for (const t of pairs.filter(t => at.has(key(t.a)) && at.has(key(t.b))).sort((s, t) => gap(s) - gap(t))){
+    if (!join(key(t.a), key(t.b))) continue;    // still connected
+    const pa = at.get(key(t.a)), pb = at.get(key(t.b));
     const pts = [{ x: pa.x, y: pa.y }];
     for (const q of schOrthoPath(pa, pb, null)) pts.push({ x: q.x, y: q.y });
     State.schWires.push({ id: nextId(), netId: t.netId, points: pts, a: { ...t.a }, b: { ...t.b } });
@@ -873,12 +1018,13 @@ Sch.render = () => {
     return;
   }
 
-  // a symbol's pins can move under saved wires (symbol redesign, e.g. the shorter connector
-  // pins) — pull every anchored wire end back onto its pin tip so nets stay connected
-  // — ONCE per loaded component set, never mid-gesture (a wire end being dragged, a part being
-  // moved or a wire being drawn is legitimately off its pin for a moment and must not be re-routed)
-  if (!Sch.drag && !Sch.wireDraft && Sch._healKey !== State.components){
-    Sch._healKey = State.components;
+  // a symbol's pins can move under the wires drawn to them (another symbol picked for the part, a
+  // renamed transistor pin, a symbol redesign under saved wires) — pull every anchored wire end back
+  // onto its pin tip so nets stay connected — once per rebuilt geometry, never mid-gesture (a wire
+  // end being dragged, a part being moved or a wire being drawn is legitimately off its pin for a
+  // moment and must not be re-routed)
+  if (!Sch.drag && !Sch.wireDraft && Sch._healedGeo !== geo){
+    Sch._healedGeo = geo;
     schHealAnchoredWires();
   }
 
@@ -1220,7 +1366,7 @@ function schLabelText(ctx, text, X, Y, effAngle, s, plate){
 /* ---------- schematic wires ---------- */
 function schDrawWires(ctx, conn){
   const stat = conn || schConnectivity(null, Sch.geo());
-  const boxWs = schBoxWires();
+  const boxWs = schBoxWires(), clash = schNetClashes().wires;
   for (const w of State.schWires){
     const pts = w.points;
     if (!pts || pts.length < 2) continue;
@@ -1232,7 +1378,7 @@ function schDrawWires(ctx, conn){
     const sameNet = State.schWires.filter(x => { if (x === w) return false; const xn = schWireNet(x); return !xn || !wn || xn === wn; });
     const aOn = !!w.a || !!schWireOnPoint(pts[0], w, sameNet);
     const bOn = !!w.b || !!schWireOnPoint(pts[pts.length-1], w, sameNet);
-    const good = aOn && bOn && (!wn || (stat.get(wn) || { complete: true }).complete);
+    const good = aOn && bOn && !clash.has(w) && (!wn || (stat.get(wn) || { complete: true }).complete);
     ctx.strokeStyle = sel ? "#4da3ff" : (good ? SCH_WIRE_OK : SCH_WIRE_BAD);
     ctx.lineWidth = sel ? 2.4 : 1.6;
     ctx.lineJoin = "round"; ctx.lineCap = "round";
@@ -1283,6 +1429,7 @@ function schJunctionPoints(wires){
   // counts are tracked PER NET (null net = wildcard) so coincident vertices of
   // DIFFERENT nets never add up to a false junction dot between unconnected wires
   const netOf = new Map(wires.map(w => [w, schWireNet(w) || null]));
+  const box = new Map(wires.filter(w => w.points && w.points.length > 1).map(w => [w, schWireBox(w)]));
   const inc = new Map();                              // key -> {x,y,by:Map(net->n)}
   const bump = (x, y, n, net) => {
     const k = key(x, y);
@@ -1307,11 +1454,11 @@ function schJunctionPoints(wires){
     const wn = netOf.get(w);
     for (const v of p){
       const vk = key(v.x, v.y);
-      for (const o of wires){
-        if (o === w) continue;
+      for (const [o, b] of box){
+        if (o === w || v.x < b.lx || v.x > b.hx || v.y < b.ly || v.y > b.hy) continue;
         const on = netOf.get(o);
         if (wn && on && wn !== on) continue;            // foreign net — a touch, not a join
-        const op = o.points; if (!op || op.length < 2) continue;
+        const op = o.points;
         let atVertex = false;
         for (const q of op){ if (key(q.x, q.y) === vk){ atVertex = true; break; } }
         if (atVertex) continue;                         // shared vertex — already counted in (1)
@@ -1478,6 +1625,119 @@ function schNetOfAnchor(an){
    stored wire. */
 function schWireNet(w){
   return (w && w.netId) || schNetOfAnchor(w && w.a) || schNetOfAnchor(w && w.b) || null;
+}
+
+/* the spots where two wires meet: an end or a corner of one lying on the other */
+function schWireContacts(v, w){
+  return v.points.filter(p => schWireOnPoint(p, null, [w])).concat(w.points.filter(p => schWireOnPoint(p, null, [v])));
+}
+
+/* Pins [{comp, pinIdx, was}] were just put on another net by hand, or taken off theirs; `was` = the net they
+   had. The wires at such a pin were drawn for that net. Where they lead to a pin that is on a different net
+   now, they would go on joining the two — on the sheet and in every export — so they come off the pin,
+   back to the next spot where another wire or a pin meets them: the rest still connects the others. Where
+   they lead nowhere else (open ends, pins without a net, pins that got the same net in the same step) they
+   stay and take the new net. Works on whichever page a part is on; part of the caller's undo step. */
+function schReleasePins(pins){
+  boardsSyncScalars();
+  const key = (an) => an.comp + ":" + an.pin;
+  const near = (p, q) => Math.abs(p.x - q.x) < 0.05 && Math.abs(p.y - q.y) < 0.05;
+  const endOf = (w, e) => w.points[e === "a" ? 0 : w.points.length - 1];
+  const sameNet = (m, n) => !m || !n || m === n;                 // no net = wildcard, as everywhere on the sheet
+  let off = 0;
+  for (const bd of State.boards){
+    const wires = (bd.schWires || []).filter(w => w.points && w.points.length > 1);
+    const parts = new Map(bd.components.map(c => [c.id, c]));
+    const netOf = (an) => { const c = an && parts.get(an.comp); return (c && c.pins[an.pin] || {}).netId || null; };
+    const was = new Map();                                       // the changed pins of this page -> the net they had
+    for (const p of pins){
+      const an = { comp: p.comp.id, pin: p.pinIdx };
+      if (parts.get(an.comp) === p.comp && netOf(an) !== (p.was || null)) was.set(key(an), p.was || null);
+    }
+    if (!wires.length || !was.size) continue;
+    const before = (an) => an && was.has(key(an)) ? was.get(key(an)) : netOf(an);
+    const old = new Map(wires.map(w => [w, w.netId || before(w.a) || before(w.b) || null]));   // each wire's net so far
+
+    // the wire ends at those pins: anchored there, or an open end left lying on the pin's tip
+    const ends = [], tips = [];
+    for (const w of wires) for (const e of ["a", "b"]) if (w[e] && was.has(key(w[e]))){
+      ends.push({ w, e, pin: w[e] });
+      tips.push({ ...endOf(w, e), pin: w[e] });
+    }
+    for (const w of wires) for (const e of ["a", "b"]) if (!w[e]){
+      const t = tips.find(t => near(t, endOf(w, e)) && sameNet(old.get(w), was.get(key(t.pin))));
+      if (t) ends.push({ w, e, pin: t.pin });
+    }
+    // two wires are one run when they share a pin or meet somewhere — not counting the changed pins: what
+    // only comes together there is decided wire by wire
+    const joined = (v, w) => sameNet(old.get(v), old.get(w)) && (
+      [v.a, v.b].some(p => p && !was.has(key(p)) && [w.a, w.b].some(q => q && key(q) === key(p))) ||
+      schWireContacts(v, w).some(p => !tips.some(t => near(t, p))));
+    const runs = new Map();                                      // wire -> all wires of its run
+    for (const t of ends) if (!runs.has(t.w)){
+      const run = new Set([t.w]);
+      for (const v of run) for (const w of wires) if (!run.has(w) && joined(v, w)) run.add(w);
+      for (const w of run) runs.set(w, [...run]);
+    }
+    const cut = [], torn = new Set();                            // wire ends that come off · all wires of their runs
+    for (const t of ends){
+      const now = netOf(t.pin), run = runs.get(t.w);
+      if (run.some(w => [w.a, w.b].some(an => an && key(an) !== key(t.pin) && netOf(an) && netOf(an) !== now))){
+        cut.push(t); run.forEach(w => torn.add(w));
+      } else for (const w of run) w.netId = now;
+    }
+    if (!cut.length) continue;
+    off += new Set(cut.map(t => t.w)).size;
+    for (const t of cut){ t.w[t.e] = null; t.w.netId = old.get(t.w); }
+    // an open end resting on a wire that goes is pulled back along with it
+    for (const w of torn) for (const e of ["a", "b"])
+      if (!w[e] && !cut.some(t => t.w === w && t.e === e) && [...torn].some(v => v !== w && schWireOnPoint(endOf(w, e), null, [v])))
+        cut.push({ w, e, loose: true });
+
+    // the other pins these wires lead to. Where a wire runs over one of their tips, it can end there
+    const pinsAt = [...torn].flatMap(w => ["a", "b"].filter(e => w[e]).map(e => ({ ...endOf(w, e), an: w[e] })));
+
+    // what is left of w only runs along v, from the same pins: two wires that had shared their first leg
+    const doubles = (w, v) => v !== w && [w.a, w.b].every(p => !p || [v.a, v.b].some(q => q && key(q) === key(p))) &&
+      w.points.every((p, i) => !i || v.points.some((q, j) => j && [w.points[i-1], p].every(r => distToSeg(r.x, r.y, v.points[j-1], q) < 0.05)));
+
+    // shorten every end to the nearest spot where another wire of the run, or one of those pins, still
+    // meets its wire, until nothing changes; a wire that meets nothing is dropped
+    for (let again = true; again; ){
+      again = false;
+      for (const t of cut){
+        if (!torn.has(t.w) || t.w[t.e]) continue;
+        const pts = t.e === "a" ? t.w.points : t.w.points.slice().reverse();
+        const mine = pinsAt.filter(q => sameNet(netOf(q.an), old.get(t.w)));
+        const spots = [...torn].filter(v => v !== t.w && sameNet(old.get(v), old.get(t.w))).flatMap(v => schWireContacts(t.w, v)).concat(mine);
+        let hit = null, run = 0;
+        for (let i = 0; i + 1 < pts.length && !hit; i++){
+          for (const s of spots){
+            const q = projectOnSeg(s.x, s.y, pts[i], pts[i+1]), d = Math.hypot(q.x - pts[i].x, q.y - pts[i].y);
+            if (q.d <= 0.05 && (t.loose || run + d > 0.05) && (!hit || d < hit.d)) hit = { d, i, x: q.x, y: q.y };
+          }
+          if (!hit) run += Math.hypot(pts[i+1].x - pts[i].x, pts[i+1].y - pts[i].y);
+        }
+        if (hit && near(hit, pts[pts.length - 1])) hit = null;   // nothing in between: only its own other end is left
+        const pin = hit && mine.find(q => near(q, hit));
+        if (pin) t.w[t.e] = { ...pin.an };
+        if (hit && t.loose && run + hit.d <= 0.05) continue;     // it is connected right where it ends
+        t.loose = again = true;
+        const rest = hit ? pts.slice(hit.i + 1) : [];
+        if (hit && !near(hit, rest[0])) rest.unshift({ x: hit.x, y: hit.y });
+        if (rest.length > 1) t.w.points = t.e === "a" ? rest : rest.reverse();
+        if (rest.length < 2 || [...torn].some(v => doubles(t.w, v))) torn.delete(t.w);
+      }
+    }
+    const gone = new Set(cut.map(t => t.w).filter(w => !torn.has(w)));
+    bd.schWires = bd.schWires.filter(w => !gone.has(w));
+    if (bd === activeBoard()) State.schWires = bd.schWires;      // the top-level array is the live one
+  }
+  if (!off) return;
+  Sch.selWire = null; Sch.selWires = null; Sch.selSeg = null;
+  const one = pins.length === 1 && pins[0];
+  UI.warn(off + " schematic wire" + (off === 1 ? "" : "s") + " taken off " +
+    (one ? one.comp.ref + "." + one.comp.pins[one.pinIdx].num + " — its net changed" : "the pins — their net changed"));
 }
 
 /* a board component is being deleted — remove the schematic wires anchored to its pins
@@ -3015,12 +3275,26 @@ function schUpdateNetTip(p, e){
       const nid = ws && schWireNet(ws.w);
       const net = nid ? getNet(nid) : null;
       if (net) text = net.name;
+      const clash = net && schNetClashes().wires.get(ws.w);
+      if (clash) text = "⚠ ties " + clash.map(id => getNet(id)?.name || "?").join(" to ") + "  ·  not exported";
     }
   }
   if (!text){ el.style.display = "none"; return; }
   el.textContent = text;
   el.style.left = (e.clientX + 14) + "px"; el.style.top = (e.clientY + 18) + "px";
   el.style.display = "block";
+}
+
+/* one undo step for a burst of arrow presses. The burst is over after 1.5 s — or as soon as its step is
+   no longer the newest thing in the history: after an Undo (or any other edit) the next press would
+   otherwise move the selection without an entry, and leave a Redo in place that jumps past it. */
+function schNudgeStep(){
+  const now = Date.now(), top = Undo.stack[Undo.stack.length - 1];
+  if (!top || top !== Sch._nudgeEntry || Undo.redo.length || now - Sch._nudgeAt > 1500){
+    pushUndo("move schematic selection");
+    Sch._nudgeEntry = Undo.stack[Undo.stack.length - 1];
+  } else markDirty();                            // joins the step, but is still a change to save
+  Sch._nudgeAt = now;
 }
 
 /* nudge the current selection (box selection or selected part) one grid step */
@@ -3031,9 +3305,7 @@ Sch.nudgeSelection = (dx, dy) => {
     // a wires-only box selection nudges too
     const ws = schBoxWires().filter(w => !w.a && !w.b);
     if (!ws.length) return false;
-    const now = Date.now();
-    if (!Sch._nudgeAt || now - Sch._nudgeAt > 1500) pushUndo("move schematic selection");
-    Sch._nudgeAt = now;
+    schNudgeStep();
     const vc = schCtxForBox([]);
     if (vc){ schApplyShift(vc, dx * SCH_GRID, dy * SCH_GRID); schBoxRectShift(dx * SCH_GRID, dy * SCH_GRID); schTidyWires(vc.touched()); }
     else schShiftWires(ws, dx * SCH_GRID, dy * SCH_GRID);
@@ -3044,10 +3316,7 @@ Sch.nudgeSelection = (dx, dy) => {
   // the view over it) but must NOT push an empty undo step
   const movable = targets.filter(c => !compSchMoveLocked(c));
   if (!movable.length) return true;
-  // coalesce rapid arrow presses into one undo step
-  const now = Date.now();
-  if (!Sch._nudgeAt || now - Sch._nudgeAt > 1500) pushUndo("move schematic selection");
-  Sch._nudgeAt = now;
+  schNudgeStep();
   const lead = movable[0], bx = lead.schX, by = lead.schY;
   const touch = schTouchingPairs(movable);                            // pins joined by contact right now
   for (const c of movable){
@@ -3654,7 +3923,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 /* build indicator (top right) — shows which schematic.js the browser actually loaded, so a stale
    cache is obvious. Bump SCH_BUILD here AND the ?v= on the schematic.js <script> tag in index.html. */
-const SCH_BUILD = 74;
+const SCH_BUILD = 75;
 (function(){
   const mount = () => {
     const bar = document.getElementById("editor-tabs");
