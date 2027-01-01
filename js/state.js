@@ -369,11 +369,26 @@ try { Undo.max = Math.max(5, Math.min(200, parseInt(localStorage.getItem("pcbrev
    commitLayerImage() to register the NEW bitmap under a fresh id; the previous bitmap
    stays cached under its old id, so undo/redo just swap layer.img/dataURL/tiles back by
    id. Non-baking edits (move, 4-point align warp) never change the id and are unaffected. */
-const _imgVault = new Map();   // imgId -> {img, dataURL, tiles}
+const _imgVault = new Map();   // imgId -> what _pixelsOf returns
 let _imgVaultSeq = 1;
-function commitLayerImage(l){   // call AFTER assigning the new img/dataURL/tiles
+/* All that belongs to the bitmap of a layer. (imgW/imgH are only set while it is the downscaled copy
+   of a multiplayer peer's photo: the size of the original.) */
+function _pixelsOf(l){
+  return { img:l.img, dataURL:l.dataURL, tiles:l.tiles || null, imgW:l.imgW || null, imgH:l.imgH || null };
+}
+function _storePixels(l){
   l.imgId = _imgVaultSeq++;
-  _imgVault.set(l.imgId, { img:l.img, dataURL:l.dataURL, tiles:l.tiles || null });
+  _imgVault.set(l.imgId, _pixelsOf(l));
+}
+function commitLayerImage(l){   // call AFTER assigning the new img/dataURL/tiles
+  l.imgW = l.imgH = null;   // pixels of our own now: a reload mustn't stretch them to the size of the peer's photo
+  _storePixels(l);
+}
+/* A multiplayer peer's photo arrived on a layer. If it is the layer's first one, the steps of the
+   timeline that show the layer get it too — an undo would take it away again. */
+function receivedLayerImage(l, first){
+  if (!first) _storePixels(l);
+  else if (_imgVault.has(l.imgId)) _imgVault.set(l.imgId, _pixelsOf(l));
 }
 /* The undo timeline outlives the vault: it is PERSISTED (OPFS autosave restores it on
    reload) while the vault is runtime-only and reset by loadProject/resetProject. A
@@ -402,7 +417,7 @@ function reserveTimelineIds(entries){
   return _imgVaultSeq;
 }
 function ensureLayerImgId(l){   // lazily register a layer's current pixels (first snapshot)
-  if (l.imgId == null || !_imgVault.has(l.imgId)) commitLayerImage(l);
+  if (l.imgId == null || !_imgVault.has(l.imgId)) _storePixels(l);
   return l.imgId;
 }
 
