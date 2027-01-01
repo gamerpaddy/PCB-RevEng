@@ -319,15 +319,16 @@ function splitNetByConnectivity(netId){
     }
   }
   for (const v of State.vias)
-    if (v.netId === netId) items.push({ kind:"via", via:v, x:v.x, y:v.y, r:(v.r||State.viaR), thru:true, side:null });
+    if (v.netId === netId) items.push({ kind:"via", via:v, x:v.x, y:v.y, r:(v.r||State.viaR), thru:!viaIsBlind(v), side:null });
   for (const t of State.traces)
     if (t.netId === netId) items.push({ kind:"trace", trace:t, side:t.side });
 
   if (items.length < 2) return 1;
 
-  // a pad/via only shares copper with something on another side when it is
-  // through-hole (or a via, which bridges every layer)
-  const reaches = (p, side) => p.thru || p.side === side;
+  // a pad/via only shares copper with something on another side when it is through-hole;
+  // a blind or buried via bridges just the layers it spans
+  const reaches = (p, side) => p.thru || (p.via ? viaOnSide(p.via, side) : p.side === side);
+  const sides = [...new Set(["front", "back", ...availableSides()])];
 
   const touches = (A, B) => {
     const tA = A.kind === "trace", tB = B.kind === "trace";
@@ -347,9 +348,9 @@ function splitNetByConnectivity(netId){
       }
       return false;
     }
-    // pad/via to pad/via: two SMD pads on different sides never share copper;
-    // a through-hole pad or via bridges layers
-    if (!(A.thru || B.thru) && A.side !== B.side) return false;
+    // pad/via to pad/via: without a side they both reach (two SMD pads on different sides, a
+    // pad below a blind via) they never share copper; a through-hole pad or via bridges layers
+    if (!sides.some(s => reaches(A, s) && reaches(B, s))) return false;
     if (Math.hypot(A.x-B.x, A.y-B.y) > A.r + B.r) return false; // quick reject
     // refine with the real pad shapes so two long rectangular pads only count as
     // connected when their metal actually overlaps

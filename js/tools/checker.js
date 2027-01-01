@@ -108,8 +108,8 @@ function autoConnectPins(comp){
     const fpin = fp.pins[pi]; if (!fpin) continue;
     const myThru = thru(fpin);
     let net = null;
-    for (const v of State.vias){                     // a via / PTH under the pad
-      if (v.netId && pinEdgeDist(comp, fpin, v.x, v.y) <= (v.r||State.viaR) + 1){ net = v.netId; break; }
+    for (const v of State.vias){                     // a via / PTH under the pad, on a side it reaches
+      if (v.netId && padTouchesVia(comp, fpin, v)){ net = v.netId; break; }
     }
     if (!net) for (const t of State.traces){          // a trace passing under the pad
       if (!t.netId) continue;
