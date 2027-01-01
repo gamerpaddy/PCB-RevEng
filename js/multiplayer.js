@@ -33,10 +33,11 @@ const MP = {
   isHost: false,
   applying: false,     // true while a remote state is being written into State
   board: null,         // guest: tag of the session's board once we are on it (null = joining, still on our own)
-  pendingCore: null,   // newest remote state {core, from, board, photos, guest}, waiting for a local drag
+  pendingCore: null,   // newest remote state {core, from, board, photos, project, guest}, waiting for a local drag
                        // to end or (another board) for ours to be saved
   opts: { sendImages: false, maxPxPerMm: 0 },   // 0 = auto: half the image's own px/mm (floor 5)
   _lastCore: null,     // last core string sent OR applied (echo suppression)
+  _asked: false,       // joining: agreed on "Create reply" that the host's board replaces unsaved work
   _imgSig: new Map(),  // layerId -> signature of the bitmap we last sent
   _pendingImgs: new Map(), // layerId -> dataURL that arrived before its layer
   _rx: new Map(),      // chunk reassembly buffers
@@ -150,7 +151,9 @@ function mpWaitIce(pc){
 }
 
 function mpAddPeer(pc, up){
-  const peer = { pc, dc: null, open: false, name: "…", color: "#888", remoteId: null, q: [], up: !!up };
+  const peer = { pc, dc: null, open: false, name: "…", color: "#888", remoteId: null, q: [], up: !!up,
+                 states: 0,        // how many states the host sent over this line, counted on both ends
+                 behind: false };  // host: this guest is on another state than we are, send them ours
   MP.peers.push(peer);
   pc.onconnectionstatechange = () => {
     if (["failed", "disconnected", "closed"].includes(pc.connectionState)) mpDropPeer(peer);
@@ -174,8 +177,10 @@ function mpBindDC(peer, dc){
     } else {
       // host is authoritative: push the full board + the guest permissions to the newcomer
       const core = mpCoreString();
-      MP._lastCore = core;
       mpSendObj(peer, mpStateMsg(core));
+      // (an edit made just now still has to go to the guests we already have)
+      if (!MP.peers.some(p => p.open && p !== peer)) MP._lastCore = core;
+      peer.behind = !!MP.pendingCore;   // that one came in just before, the newcomer missed it
       mpSendObj(peer, { t: "rights", from: MP.id, rights: MP.rights });
     }
     // ask every sharing peer to (re)offer its image layers to me
@@ -257,7 +262,7 @@ async function mpCreateInvite(){
   await mpWaitIce(pc);
   MP._pendingInvite = peer;
   MP.isHost = true;
-  return mpPack({ k: "offer", sdp: pc.localDescription.sdp });
+  return mpPack({ k: "offer", sdp: pc.localDescription.sdp, board: State.boardTag });
 }
 async function mpAcceptReply(code){
   const o = await mpUnpack(code);
@@ -270,10 +275,16 @@ async function mpAcceptReply(code){
 async function mpJoin(code){
   const o = await mpUnpack(code);
   if (o.k !== "offer") throw new Error("That is a reply code — the HOST pastes that, not you");
-  if (MP.isHost){
-    if (mpConnected()) throw new Error("You are hosting a session — leave it before you join another one");
-    mpLeave();   // drop our own unused invite: two hosts would each insist on their own board
-  }
+  if (MP.isHost && mpConnected()) throw new Error("You are hosting a session — leave it before you join another one");
+  // Ask now, not when the host's board arrives: by then the guest is often in another tab (sending the reply
+  // code), and in a background tab the browser itself answers a confirm() with Cancel.
+  const back = !MP.isHost && o.board === State.boardTag;   // the connection was lost, this is the same board
+  const asked = (back || !Projects.activeId) && boardHasContent() && (MP.isHost || mpCoreString() !== MP._lastCore);
+  if (asked && !confirm((back ? "You edited the board while the connection was lost." : "The board you are editing isn't saved as a project.") +
+                        " Join the session? The host's board replaces yours and that work will be lost."))
+    throw new Error("Not joined — you can save your board on the Projects tab first");
+  if (MP.isHost) mpLeave();   // drop our own unused invite: two hosts would each insist on their own board
+  MP._asked = asked;
   const pc = mpNewPC();
   const peer = mpAddPeer(pc, true);
   pc.ondatachannel = (e) => mpBindDC(peer, e.channel);
@@ -297,8 +308,8 @@ function mpDrainQueue(peer){
     try { peer.dc.send(peer.q.shift()); } catch(e){ break; }
   }
 }
-function mpSendObj(peer, obj){
-  const s = typeof obj === "string" ? obj : JSON.stringify(obj);
+function mpSendObj(peer, obj, s = JSON.stringify(obj)){
+  if (obj.t === "state" && !peer.up) peer.states++;
   if (s.length <= MP_CHUNK){ mpRawSend(peer, s); return; }
   const id = MP.id + ":" + (MP._seq++);
   const total = Math.ceil(s.length / MP_CHUNK);
@@ -307,7 +318,7 @@ function mpSendObj(peer, obj){
 }
 function mpBroadcast(obj, except){
   const s = JSON.stringify(obj);
-  for (const p of MP.peers) if (p !== except && p.open) mpSendObj(p, s);
+  for (const p of MP.peers) if (p !== except && p.open) mpSendObj(p, obj, s);
 }
 
 /* Which board is a message about? Older builds don't say: there a state flagged as an opened project,
@@ -383,12 +394,12 @@ function mpOnMsg(peer, raw){
         const other = m.board !== cur.board;
         if (other && !m.big){
           // an edit of a board we have left meanwhile — it must not end up in this one
-          MP._lastCore = null;   // force our authoritative core back out on the next tick
+          peer.behind = true;   // they get our authoritative core on the next tick
           break;
         }
         if (other && !MP.rights.openProjects){
           mpSendObj(peer, { t: "deny", from: MP.id, what: "open or import projects" });
-          MP._lastCore = null;
+          peer.behind = true;
           break;
         }
         if (other && !confirm(who + " loaded a DIFFERENT project/board into the session.\n\n" +
@@ -396,19 +407,22 @@ function mpOnMsg(peer, raw){
                               "Cancel = keep the current board and push it back" +
                               (Projects.activeId || !boardHasContent() ? "" :
                                "\n\nThe current board isn't saved as a project — accepting loses it."))){
-          MP._lastCore = null;
+          peer.behind = true;
           break;
         }
-        const bad = mpHostViolation(cur.core, m.core);
+        const bad = !other && mpHostViolation(cur.core, m.core);   // (another board was accepted as a whole)
         if (bad){
           mpSendObj(peer, { t: "deny", from: MP.id, what: bad });
-          MP._lastCore = null;
+          peer.behind = true;
           if (typeof UI !== "undefined") UI.toast("Multiplayer: blocked " + who + "'s edit (" + bad + " is not allowed)");
           break;
         }
-      }
-      if (MP.isHost) mpBroadcast(m, peer);
-      MP.pendingCore = { core: m.core, from: m.from, board: m.board, photos: m.photos, guest };
+        // It crossed with a state of ours on the way, which now replaces it on their side
+        // while everybody else goes on with this one? Then they need it back.
+        if (m.seen != null && m.seen !== peer.states) peer.behind = true;
+      } else if (peer.up) peer.states++;
+      if (MP.isHost){ m.seen = mpSeen(); mpBroadcast(m, peer); }
+      MP.pendingCore = { core: m.core, from: m.from, board: m.board, photos: m.photos, project: m.project, guest };
       mpTryApply();
       break;
     }
@@ -497,12 +511,15 @@ function mpCoreString(){
 }
 
 /* the message that carries it. `photos` says which photo each layer has, so that whoever takes over
-   the board keeps the ones they already have. */
+   the board keeps the ones they already have. `project` is the one it is saved in: the same on both
+   sides means two tabs of one browser. */
 function mpStateMsg(core){
   const photos = {};
   for (const l of allOf("layers")) if (l.dataURL) photos[l.id] = mpPhotoSig(l.dataURL);
-  return { t: "state", from: MP.id, board: State.boardTag, core, photos };
+  return { t: "state", from: MP.id, board: State.boardTag, core, photos, project: Projects.activeId, seen: mpSeen() };
 }
+/* guest: how many states of the host had arrived when we sent ours — the host sees by it whether two edits crossed */
+function mpSeen(){ return MP.peers.find(p => p.up)?.states; }
 
 function mpStartLoop(){
   if (MP._tick) return;
@@ -526,7 +543,8 @@ function mpTickFn(){
     MP._lastCore = s;
     mpBroadcast({ ...mpStateMsg(s), big: MP._bigChange || undefined, name: MP.name });
     MP._bigChange = false;
-  }
+  } else for (const p of MP.peers) if (p.behind) mpSendObj(p, mpStateMsg(s));
+  for (const p of MP.peers) p.behind = false;
   if (MP.opts.sendImages) mpSyncImages();
 }
 /* markDirty is wrapped below to call this — an edit triggers a near-immediate sync */
@@ -541,9 +559,12 @@ function mpTryApply(){
   const p = MP.pendingCore;
   if (p == null) return;
   if (typeof Tools !== "undefined" && Tools.drag) return;   // retried from the tick loop
+  // two tabs of one browser: both save into that project anyway, so it stays open here and is the session's board
+  const twin = p.project && p.project === Projects.activeId;
+  if (twin) State.boardTag = p.board;
   if (p.board !== State.boardTag) mpAdoptBoard();
   // back after a lost connection: the same board goes on, but not silently over what we did alone
-  else if (mpJoining() && mpOwnWork() &&
+  else if (!twin && mpJoining() && mpOwnWork() &&
            !mpMayReplace("You edited the board while the connection was lost.")) mpLeave();
   else mpApplyState(p);
 }
@@ -591,12 +612,14 @@ async function mpAdoptBoard(){
   if (!saved && (p.guest ? Projects.activeId : mpOwnWork()) &&
       !mpMayReplace(Projects.activeId ? "Your latest changes could not be saved (is the browser storage full?)."
                                       : "The board you are editing isn't saved as a project.")){
-    if (p.guest){ MP.pendingCore = null; MP._lastCore = null; }   // push ours back
+    if (p.guest){ MP.pendingCore = null; for (const q of MP.peers) q.behind = true; }   // push ours back
     else mpLeave();
     return;
   }
   mpApplyState(p);
-  if (saved) UI.toast("Multiplayer: this is the session's board now — your own project is saved and closed, reopen it on the Projects tab");
+  syncSettings(); zoomToFit(); EditorTabs.show(EditorTabs.current);   // ours may have been looked at somewhere else
+  // (a banner: the toast is taken by "the host updated your permissions" right away)
+  if (saved) UI.warn("Multiplayer: this is the session's board now — your own project is saved and closed, reopen it on the Projects tab");
   Projects.render();
 }
 
@@ -607,7 +630,7 @@ function mpOwnWork(){
     (MP.board != null ? State.boardTag !== MP.board : mpCoreString() !== MP._lastCore);
 }
 function mpMayReplace(why){
-  return confirm(why + " Continue with the session's board? That work will be lost.\n\n" +
+  return (mpJoining() && MP._asked) || confirm(why + " Continue with the session's board? That work will be lost.\n\n" +
                  "Cancel = " + (MP.isHost ? "keep the current board" : "leave the session and keep your board"));
 }
 
@@ -825,11 +848,13 @@ function mpApplyImage(layerId, data, w, h, board){
   // bitmap is still decoding (l.img null), and requiring it opened a race window where
   // a peer's copy could overwrite the original dataURL before the decode finished.
   if (l.dataURL && !l.imgW) return;
+  const first = !l.dataURL;
   l.dataURL = data;
   // remember what we now hold, so our own image-sync doesn't bounce it back
   MP._imgSig.set(layerId, mpImgSig(data));
   const img = new Image();
   img.onload = () => {
+    if (getLayer(layerId) !== l) return;   // another board took over meanwhile
     // stretch the downscaled stand-in back to its logical pixel size — the sender's
     // scale/tx/ty (synced via the core) assume the ORIGINAL dimensions, so applying
     // the small bitmap raw drew the image at completely the wrong size
@@ -838,6 +863,7 @@ function mpApplyImage(layerId, data, w, h, board){
     // persist the logical size too, so saving this board keeps the stand-in loadable
     if (w && h){ l.imgW = w; l.imgH = h; }
     l.tiles = (typeof ImageTiles !== "undefined" && ImageTiles.shouldTile(bmp)) ? ImageTiles.build(bmp) : null;
+    receivedLayerImage(l, first);
     if (typeof markImagesDirty === "function") markImagesDirty();
     UI.refreshLayerList();
     requestRender();
