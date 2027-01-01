@@ -60,9 +60,10 @@ function projNewId(prefix){
 const PROJ_AUTOSAVE_ID = "_autosave";
 
 /* `owner` / `tag` = active project and board tag at the moment `json` was taken. Never read
-   Projects.activeId here: by now another board may be open, and this one would overwrite it. */
+   Projects.activeId here: by now another board may be open, and this one would overwrite it.
+   Returns true if it went into `owner`, false if into the slot (or nowhere). */
 async function projAutosaveMirror(json, owner, tag){
-  if (!Projects.supported) return;
+  if (!Projects.supported) return false;
   let meta = owner ? await projReadMeta(owner) : null;
   if (!meta){
     meta = await projReadMeta(PROJ_AUTOSAVE_ID) || {
@@ -73,6 +74,7 @@ async function projAutosaveMirror(json, owner, tag){
     meta.boardTag = tag;   // the slot serves every unsaved board in turn — say which one this is
   }
   await projSaveInto(meta, json, null);   // keeps the existing thumbnail
+  return meta.id === owner;
 }
 
 /* refresh the mirror target's thumbnail from the live board — done when the Projects
@@ -264,11 +266,17 @@ Projects.saveAsNew = async () => {
   Projects.render();
 };
 
+/* the board on screen is about to replace a project's current state — fine for its own project,
+   any other one is asked about first */
+function projMayReplace(meta){
+  return meta.id === Projects.activeId ||
+    confirm("Overwrite “" + meta.name + "” with the board you are editing now? Its previous state is lost unless it was frozen as a version.");
+}
+
 Projects.save = async (pid) => {
   const meta = await projReadMeta(pid);
   if (!meta){ UI.toast("That project no longer exists"); Projects.render(); return; }
-  if (pid !== Projects.activeId &&
-      !confirm("Overwrite “" + meta.name + "” with the board you are editing now? Its previous state is lost unless it was frozen as a version.")) return;
+  if (!projMayReplace(meta)) return;
   const tag = State.boardTag;
   await projSaveInto(meta, serializeProject(), projCaptureThumb());
   await projAdopt(pid, tag);
@@ -280,6 +288,7 @@ Projects.save = async (pid) => {
 Projects.addVersion = async (pid) => {
   const meta = await projReadMeta(pid);
   if (!meta){ UI.toast("That project no longer exists"); Projects.render(); return; }
+  if (!projMayReplace(meta)) return;
   const label = prompt("Version label:", "v" + (meta.versions.length + 1));
   if (label == null) return;
   const tag = State.boardTag;

@@ -6,7 +6,9 @@
    autosave is migrated into OPFS once on startup. */
 "use strict";
 
-const Autosave = { db:null, ready:false, dirty:false, restoring:false, interval:2500, _timer:null };
+const Autosave = { db:null, ready:false, dirty:false, restoring:false, interval:2500, _timer:null,
+                   job:null,        // the running (or last) save, see autosaveRun
+                   behind:false };  // that save didn't get through to the board's own project
 
 /* autosave interval (ms) between a change and the save; 0 = off. Persisted. */
 function readAutosaveInterval(){
@@ -34,20 +36,27 @@ function autosaveTick(){
   // a multiplayer guest without save/export rights doesn't persist the session board
   if (typeof mpAutosaveBlocked === "function" && mpAutosaveBlocked()) return;
   if (typeof Tools !== "undefined" && Tools.drag) return; // interaction in progress
+  // rIC with a timeout: a throttled/background tab may never go "idle", which would
+  // leave saving=true forever and block every later autosave
+  autosaveRun(window.requestIdleCallback
+    ? ((fn)=>window.requestIdleCallback(fn, { timeout: 2000 }))
+    : ((fn)=>setTimeout(()=>fn({timeRemaining:()=>5}),0)));
+}
+
+/* one complete save: the session files, then the project. `start` calls the function it gets when
+   the save may begin. Resolves to true if the board's own project is up to date with it. */
+function autosaveRun(start){
   Autosave.dirty = false;
   Autosave.saving = true;
   updateSaveStatus(true);
-  // rIC with a timeout: a throttled/background tab may never go "idle", which would
-  // leave saving=true forever and block every later autosave
-  const idle = window.requestIdleCallback
-    ? ((fn)=>window.requestIdleCallback(fn, { timeout: 2000 }))
-    : ((fn)=>setTimeout(()=>fn({timeRemaining:()=>5}),0));
-  idle(async () => {
+  return Autosave.job = new Promise(done => start(async () => {
+    const owner = Projects.activeId;
+    let stored = false;
     try {
       // Take the board, its photos, its timeline and its project in ONE step, before the first
       // await: another project can be opened while the files are being written, and whatever is
       // read after that belongs to the other one.
-      const tag = State.boardTag, owner = Projects.activeId;
+      const tag = State.boardTag;
       const full = serializeProject();   // one serialize feeds the session AND the project mirror
       const light = serializeLight(full, owner, tag);
       const timeline = JSON.stringify({ boardTag: tag, stack: Undo.stack, redo: Undo.redo });
@@ -68,16 +77,31 @@ function autosaveTick(){
       // mirror the board into its OPFS project: the one that was ACTIVE for it (so it stays
       // current without a manual 💾 Save), else the special Autosave slot
       if (typeof projAutosaveMirror === "function"){
-        try { await projAutosaveMirror(full, owner, tag); } catch(e){}
+        try { stored = await projAutosaveMirror(full, owner, tag); } catch(e){}
       }
     } catch (e){
       // quota / write error — the change is NOT saved, so keep it pending for the next tick
       // (we optimistically cleared dirty above; put it back so we don't report a false save)
       Autosave.dirty = true;
     }
+    Autosave.behind = !!owner && !stored;
     Autosave.saving = false;
     updateSaveStatus();
-  });
+    done(stored);
+  }));
+}
+
+/* Bring the board's own project up to date NOW, before another board takes over the editor (also
+   with autosave switched off). Returns true once the project holds everything that is on screen,
+   false if the board isn't in a project or could not be written (storage full). */
+async function autosaveFlush(){
+  for (;;){   // (again if it was edited while the files were being written)
+    while (Autosave.saving) await Autosave.job;
+    if (!Projects.activeId) return false;
+    if (!Autosave.dirty && !Autosave.behind) return true;
+    if (!Autosave.ready || Autosave.restoring) return false;
+    if (!await autosaveRun(fn => fn())) return false;
+  }
 }
 
 /* ---------- storage backend: OPFS files, IndexedDB fallback ---------- */
