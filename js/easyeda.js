@@ -242,7 +242,7 @@ function exportEasyEDASch(mode){
   // multiples of 5 px, so a snapped origin keeps every pin tip on the grid AND on the same point a
   // pin-anchored wire end snaps to (round(o + 5k) === round(o) + 5k).
   const SN = v => Math.round((v / U + OFF) / 5) * 5;
-  const geo = schGeometry();
+  const geo = schExportGeometry();
   const pos = schArrange(mode || "type", geo);
   if (typeof schHealAnchoredWires === "function") schHealAnchoredWires();   // wires follow pins that moved
   const ts = Math.floor(Date.now() / 1000);
@@ -480,7 +480,7 @@ function exportEasyEDAProFiles(mode){
   const U = 0.254, OFF = 100;
   const r2 = v => Math.round(v * 100) / 100;
   const SN = v => Math.round((v / U + OFF) / 5) * 5;
-  const geo = schGeometry();
+  const geo = schExportGeometry();
   const pos = schArrange(mode || "type", geo);
   if (typeof schHealAnchoredWires === "function") schHealAnchoredWires();
   const rnd = n => { let s = ""; for (let i = 0; i < n; i++) s += (Math.random() * 16 | 0).toString(16); return s; };

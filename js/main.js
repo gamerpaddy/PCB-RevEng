@@ -647,7 +647,7 @@ function showCanvasContextMenu(cx, cy, w){
       items.push({ label:"Clear net at selected", action:()=>clearNetScope(h, "one") });
       items.push({ label:"Clear whole net “"+nn+"”", action:()=>clearNetScope(h, "all") });
     }
-    items.push({ label: p.nc ? "Unset no-connect" : "Mark no-connect (NC)", action:()=>{ pushUndo("pin NC"); p.nc=!p.nc; if(p.nc){ p.netId=null; releasePinWireNets(c.id, h.pinIdx); } pruneNets(); UI.refreshNets(); UI.refreshInspector(); requestRender(); } });
+    items.push({ label: p.nc ? "Unset no-connect" : "Mark no-connect (NC)", action:()=>{ pushUndo("pin NC"); p.nc=!p.nc; if(p.nc) setPinNets([h], null); pruneNets(); UI.refreshNets(); UI.refreshInspector(); requestRender(); } });
     // visual pad editor — drag handles to resize / move this pad (free & generated alike)
     items.push({ sep:true });
     items.push({ label:"Edit pad size / position (drag)", action:()=>enterPadEdit(c, h.pinIdx) });
@@ -972,7 +972,7 @@ function wireDialogs(){
     const orig = State.boardIdx;
     const arrange = $("#export-arrange").value;
     const safe = (s) => (s || "page").replace(/[^\w.-]+/g, "_");
-    const files = [], used = new Set();
+    const files = [], used = new Set(), clash = [];
     try {
       State.boards.forEach((b, i) => {
         setActiveBoard(i);
@@ -980,9 +980,11 @@ function wireDialogs(){
         while (used.has(name)) name = "schematic-" + safe(b.name) + "_" + n++;
         used.add(name);
         files.push({ name: name + ".kicad_sch", text: netlistFor("sch", arrange).text });
+        if (arrange === "manual" && schClashNotes().length) clash.push(b.name);
       });
     } finally {
       setActiveBoard(orig);   // the export walk must never leave us on another page
+      Sch.invalidate();       // …nor the editor with another page's symbols
       requestRender();
     }
     const blob = makeZipBlob(files);
@@ -993,6 +995,7 @@ function wireDialogs(){
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
     UI.toast("Exported " + files.length + " schematic pages");
+    if (clash.length) UI.warn("Different nets touch in the schematic of " + clash.join(", ") + " — open the Export dialog on that page for details");
   });
   $("#bom-addcol").addEventListener("click", ()=> UI.addBomColumn());
   $("#bom-export").addEventListener("click", ()=>{

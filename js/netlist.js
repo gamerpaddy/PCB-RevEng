@@ -729,6 +729,16 @@ function schGeometry(){
   return geo;
 }
 
+/* the geometry a schematic export is written from. Always rebuilt — a part's symbol may have been
+   changed on the board side since the Schematic tab last drew — and put in the editor's cache, where
+   the wire repair (schHealAnchoredWires) and the label plan look it up: wires have to end on the very
+   pins that get written. */
+function schExportGeometry(){
+  if (typeof Sch === "undefined") return schGeometry();
+  Sch.invalidate();
+  return Sch.geo();
+}
+
 /* ---------- schematic arrangements ----------
    Each returns Map comp.id -> {x,y} (the symbol's centre in schematic mm). */
 
@@ -1013,7 +1023,7 @@ function schPreviewSVG(mode){
 function exportKiCadSch(mode){
   const L = [];
   const F = (n)=>n.toFixed(2);
-  const geo = schGeometry();
+  const geo = schExportGeometry();
   const pos = schArrange(mode || "type", geo);
   if (typeof schHealAnchoredWires === "function") schHealAnchoredWires();   // wires follow pins that moved
   // Manual arrangement: hand-drawn schematic wires (State.schWires) are exported as real
@@ -1097,6 +1107,7 @@ function exportKiCadSch(mode){
   }
   L.push('  )');
   let pwrN = 0;
+  const instances = [];        // every symbol written: [uuid, reference, value, footprint] (see the end of the file)
   // instances + global labels, placed by the chosen arrangement
   for (const c of State.components){
     const g = geo.get(c.id);
@@ -1130,7 +1141,9 @@ function exportKiCadSch(mode){
     }
     const sym = "REV_" + c.ref + "_" + c.id;
     L.push('  (symbol (lib_id "reveng:' + sym + '") (at ' + F(X) + ' ' + F(Y) + ' ' + outRot + ')' + mirror + ' (unit 1) (in_bom yes) (on_board yes)');
-    L.push('    (uuid ' + _uuid() + ')');
+    const symId = _uuid();
+    instances.push([symId, c.ref, c.value || c.part || "~", c.kicad || ""]);
+    L.push('    (uuid ' + symId + ')');
     L.push('    (property "Reference" "' + _schEsc(c.ref) + '" (at ' + F(refX) + ' ' + F(refY) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('    (property "Value" "' + _schEsc(c.value || c.part || "~") + '" (at ' + F(valX) + ' ' + F(valY) + ' 0) (effects (font (size 1.27 1.27))))');
     L.push('    (property "Footprint" "' + _schEsc(c.kicad || "") + '" (at ' + F(X) + ' ' + F(Y) + ' 0) (effects (font (size 1.27 1.27)) hide))');
@@ -1177,9 +1190,11 @@ function exportKiCadSch(mode){
         if (jl && prot === 90) jl = jl === "right" ? "left" : "right";
         const just = jl ? ' (justify ' + jl + ')' : '';
         pwrN++;
+        const pwrId = _uuid(), pwrRef = "#PWR" + String(pwrN).padStart(2, "0");
+        instances.push([pwrId, pwrRef, net.name, ""]);
         L.push('  (symbol (lib_id "power:' + _schEsc(net.name) + '") (at ' + F(px) + ' ' + F(py) + ' ' + prot + ') (unit 1) (in_bom no) (on_board yes)');
-        L.push('    (uuid ' + _uuid() + ')');
-        L.push('    (property "Reference" "#PWR' + String(pwrN).padStart(2, "0") + '" (at ' + F(px) + ' ' + F(py) + ' 0) (effects (font (size 1.27 1.27)) hide))');
+        L.push('    (uuid ' + pwrId + ')');
+        L.push('    (property "Reference" "' + pwrRef + '" (at ' + F(px) + ' ' + F(py) + ' 0) (effects (font (size 1.27 1.27)) hide))');
         L.push('    (property "Value" "' + _schEsc(net.name) + '" (at ' + F(tx) + ' ' + F(ty) + ' ' + valAng + ') (effects (font (size 1.27 1.27))' + just + '))');
         L.push('    (pin "1" (uuid ' + _uuid() + '))');
         L.push('  )');
@@ -1219,6 +1234,16 @@ function exportKiCadSch(mode){
   if (typeof schJunctionPoints === "function")
     for (const j of schJunctionPoints(kiWires))
       L.push('  (junction (at ' + F(j.x) + ' ' + F(j.y) + ') (diameter 0) (color 0 0 0 0) (uuid ' + _uuid() + '))');
+  // the sheet's instance tables: in this file version they, not the Reference property, give every symbol
+  // its designator. Without them KiCad 10.0.0–10.0.3 takes the symbols for unused, and its netlist comes
+  // out empty for everything that is joined by wires alone.
+  L.push('  (sheet_instances');
+  L.push('    (path "/" (page "1"))');
+  L.push('  )');
+  L.push('  (symbol_instances');
+  for (const [id, ref, value, fp] of instances)
+    L.push('    (path "/' + id + '" (reference "' + _schEsc(ref) + '") (unit 1) (value "' + _schEsc(value) + '") (footprint "' + _schEsc(fp) + '"))');
+  L.push('  )');
   L.push(')');
   return L.join("\n");
 }

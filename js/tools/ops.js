@@ -160,14 +160,7 @@ function deleteSelection(){
     } else if (UI.pinSel.length){
       // Delete on a shift-click multi-pin selection clears each pad's net (mirrors single-pad Delete)
       pushUndo("clear net on " + UI.pinSel.length + " pins");
-      // clearing a pad's net must release the schematic wires anchored to it — they
-      // describe the connection that just went away. Skipping it (as this path used to)
-      // left the wires carrying the old netId, which also kept the emptied net alive
-      // through pruneNets(). Same invariant the single-pad path below follows.
-      for (const p of UI.pinSel){
-        p.comp.pins[p.pinIdx].netId = null;
-        releasePinWireNets(p.comp.id, p.pinIdx);
-      }
+      setPinNets(UI.pinSel, null);
       UI.pinSel = [];
       pruneNets();
       UI.select(null); UI.refreshNets(); UI.refreshInspector(); requestRender();
@@ -181,8 +174,7 @@ function deleteSelection(){
     const p = sel.comp.pins[sel.pinIdx];
     if (!p || !p.netId){ UI.toast("Pad has no net — select the component body to delete the whole part"); return; }
     pushUndo("clear pad net");
-    p.netId = null;
-    releasePinWireNets(sel.comp.id, sel.pinIdx);
+    setPinNets([sel], null);
     pruneNets();
     UI.refreshNets(); UI.refreshInspector(); requestRender();
     return;
@@ -376,23 +368,16 @@ function splitNetByConnectivity(netId){
 
   // largest island keeps the original net
   const islands = [...groups.values()].sort((a,b)=>b.length-a.length);
+  const moved = [];
   for (let gi=1; gi<islands.length; gi++){
     const nn = createNet();
     for (const it of islands[gi]){
-      if (it.kind === "pin"){ it.comp.pins[it.pi].netId = nn.id; releasePinWireNets(it.comp.id, it.pi); }
+      if (it.kind === "pin"){ it.comp.pins[it.pi].netId = nn.id; moved.push({ comp: it.comp, pinIdx: it.pi, was: netId }); }
       else if (it.kind === "via") it.via.netId = nn.id;
       else it.trace.netId = nn.id;
     }
   }
-  // schematic wires drawn on the old net follow their anchor pin to whatever net it now
-  // carries (a branch wire with no anchor keeps the largest island's net — best available)
-  if (State.schWires) for (const w of State.schWires){
-    if (w.netId !== netId) continue;
-    const an = w.a || w.b;
-    if (!an) continue;
-    const cc = getComp(an.comp), np = cc && cc.pins[an.pin];
-    if (np && np.netId) w.netId = np.netId;
-  }
+  schReleasePins(moved);      // schematic wires inside an island follow its new net, wires between islands come off
   return islands.length;
 }
 

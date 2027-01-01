@@ -174,12 +174,9 @@ UI.inspectMultiPins = () => {
     if (!name) return;
     pushUndo("assign net to " + UI.pinSel.length + " pins");
     const target = findNetByName(name) || findNetByName(name.toUpperCase()) || createNet(name);
-    let applied = 0, skipped = 0;
-    for (const p of UI.pinSel){
-      const pin = p.comp.pins[p.pinIdx];
-      if (pin.nc){ skipped++; continue; }                 // NC pins carry no net — leave them untouched
-      pin.netId = target.id; releasePinWireNets(p.comp.id, p.pinIdx); applied++;
-    }
+    const pins = UI.pinSel.filter(p => !p.comp.pins[p.pinIdx].nc);   // NC pins carry no net — leave them untouched
+    const applied = pins.length, skipped = UI.pinSel.length - applied;
+    setPinNets(pins, target.id);
     pruneNets();
     UI.toast(applied + " pins → " + target.name + (skipped ? " (" + skipped + " NC skipped)" : ""));
     UI.refreshNets(); requestRender();
@@ -426,13 +423,8 @@ UI.inspectComponent = (c, selPin) => {
   sec.querySelector("#i-clearvals").addEventListener("click", ()=>{
     pushUndo("clear part values " + c.ref);
     c.value = ""; c.part = ""; c.kicad = ""; c.symOverride = null;
-    for (const p of c.pins){ p.name = ""; p.netId = null; }
-    // schematic wires anchored to this part's now net-less pins re-derive from their far
-    // end (or become net-less) so they don't keep pointing at a stale/soon-pruned net
-    if (State.schWires) for (const w of State.schWires){
-      if ((w.a && w.a.comp === c.id) || (w.b && w.b.comp === c.id))
-        w.netId = (typeof schNetOfAnchor === "function" ? (schNetOfAnchor(w.a) || schNetOfAnchor(w.b)) : null) || null;
-    }
+    for (const p of c.pins) p.name = "";
+    setPinNets(c.pins.map((_, i) => ({ comp: c, pinIdx: i })), null);
     c._fp = null;
     pruneNets();
     UI.refreshInspector(); UI.refreshNets(); requestRender();
@@ -569,7 +561,7 @@ UI.inspectComponent = (c, selPin) => {
     const i = +e.target.dataset.i;
     pushUndo("pin NC " + c.ref + "." + c.pins[i].num);
     c.pins[i].nc = e.target.checked;
-    if (e.target.checked){ c.pins[i].netId = null; releasePinWireNets(c.id, i); } // NC pins carry no net
+    if (e.target.checked) setPinNets([{ comp: c, pinIdx: i }], null);   // NC pins carry no net
     pruneNets(); UI.refreshNets(); UI.refreshInspector(); requestRender();
   }));
 

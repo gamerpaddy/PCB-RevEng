@@ -339,25 +339,21 @@ function objNetId(obj){
    · scope "all"  → rename the whole current net (every pad/via/trace on it). Also the
                     natural path when the net has a single member.
    Returns false when blocked by net protection. */
-/* a pin's net just changed: schematic wires anchored to it may carry the OLD netId —
-   clear it so schWireNet() re-derives their net from the anchors (otherwise the wire
-   keeps rendering the old net, ghost-keeps it alive through pruneNets, and trips the
-   spurious "different net — touching but won't connect" warnings) */
-function releasePinWireNets(compId, pinIdx){
-  if (!State.schWires) return;
-  for (const w of State.schWires)
-    if ((w.a && w.a.comp === compId && w.a.pin === pinIdx) ||
-        (w.b && w.b.comp === compId && w.b.pin === pinIdx)) w.netId = null;
+/* Put pins [{comp, pinIdx}] on a net, or on none (null). Every way for the user to change the net of
+   single pins goes through here, because the schematic wires at those pins were drawn for the net they
+   had: they have to follow or come off (schReleasePins). Left alone they keep the old net alive through
+   pruneNets, and a wire whose two pins are on different nets joins both in the exported schematic. */
+function setPinNets(pins, netId){
+  const was = pins.map(p => ({ comp: p.comp, pinIdx: p.pinIdx, was: p.comp.pins[p.pinIdx].netId || null }));
+  for (const p of was) p.comp.pins[p.pinIdx].netId = netId;
+  schReleasePins(was);
 }
 
 function assignNetToObject(obj, name, scope){
   name = (name || "").trim();
   scope = scope || "all";
   const setId = (id) => {
-    if (obj.type==="pin"){
-      obj.comp.pins[obj.pinIdx].netId = id;
-      releasePinWireNets(obj.comp.id, obj.pinIdx);
-    }
+    if (obj.type==="pin") setPinNets([obj], id);
     else if (obj.type==="via") obj.via.netId = id;
     else obj.trace.netId = id;
   };
@@ -404,7 +400,7 @@ function assignNetToConnected(obj, name){
   const { traces, vias, pads } = connectedCluster(obj);
   for (const t of traces) t.netId = nid;
   for (const v of vias)   v.netId = nid;
-  for (const { comp, pinIdx } of pads){ comp.pins[pinIdx].netId = nid; releasePinWireNets(comp.id, pinIdx); }
+  setPinNets(pads, nid);
   pruneNets();
 }
 
