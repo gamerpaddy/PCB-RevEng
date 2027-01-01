@@ -60,8 +60,7 @@ function wireToolbar(){
 
   $("#btn-new").addEventListener("click", ()=>{
     if (!confirm("Start a new project? Unsaved work will be lost.")) return;
-    resetProject(); UI.select(null); UI.activeLayerId = null;
-    if (typeof projSetActive === "function") projSetActive(null);   // a new board belongs to no project (autosaves to the Autosave slot)
+    resetProject(); UI.select(null); UI.activeLayerId = null;   // (belongs to no project: autosaves to the Autosave slot)
     if (Autosave.ready){ storeDel("autosave"); storeDel("autosave_imgs"); storeDel("autosave_undo"); storeDel("autosave_meta"); }
     Autosave.dirty = false; Autosave.lastSaved = null; updateSaveStatus();
     UI.rebuildSideSelect(); syncSettings();
@@ -592,6 +591,7 @@ function wireCanvas(){
         const k = e.deltaY < 0 ? 1.02 : 1/1.02;
         if (l.warp){ l.warp.a*=k; l.warp.b*=k; l.warp.c*=k; l.warp.d*=k; }
         else l.scale *= k;
+        markDirty();
         UI.refreshLayerList(); requestRender();
       }
       return;
@@ -772,6 +772,7 @@ function wireKeyboard(){
           UI.autoXrayForLayer(l);   // viewing the X-ray image turns on X-ray view
           UI.toast("Viewing layer “" + l.name + "” (" + (SIDE_LABELS[l.side]||l.side) + ")");
         }
+        markDirty();   // which layers show is part of the saved project
         UI.refreshLayerList(); requestRender();
       }
       return;
@@ -895,6 +896,7 @@ function viewSideImage(side){
     if (match && !found) found = l;
   }
   if (found){ UI.activeLayerId = found.id; found.opacity = Math.max(found.opacity, 0.9); }
+  markDirty();
   UI.refreshLayerList();
 }
 
@@ -907,6 +909,7 @@ function blankView(rightPane){
     UI.toast((which==="right"?"Right":"Left") + " view → no image (black)");
   } else {
     for (const l of State.layers) l.visible = false;
+    markDirty();
     UI.refreshLayerList();
     UI.toast("View → no image (black)");
   }
@@ -1315,11 +1318,11 @@ function importOptions(file){
   reader.readAsText(file);
 }
 
-/* anything on the board worth a "this replaces your work" confirm? */
-function boardHasContent(){
-  return !!(State.components.length || State.traces.length || State.vias.length ||
-            State.layers.length || State.notes.length);
-}
+/* anything in the project — on ANY page — worth a "this replaces your work" confirm? */
+const CONTENT_COLS = ["components", "traces", "vias", "layers", "notes"];
+function boardHasContent(){ return CONTENT_COLS.some(col => allOf(col).length); }
+/* anything to see on the page being viewed? */
+function pageHasContent(){ return CONTENT_COLS.some(col => State[col].length); }
 
 function openProjectFile(file){
   if (/\.(brd|cad)$/i.test(file.name)){ importBoardFile(file); return; }
@@ -1331,13 +1334,12 @@ function openProjectFile(file){
         UI.activeLayerId = State.layers[0]?.id ?? null;
         UI.ensureVisibleLayer();   // all-hidden board (e.g. saved by a multiplayer guest) → show layer 1
         UI.select(null);
-        if (typeof projSetActive === "function") projSetActive(null);   // a file-opened board belongs to no project yet
         UI.rebuildSideSelect(); syncSettings();
         UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
         zoomToFit();
-        markImagesDirty(); // adopt the loaded project (incl. images) into the autosave slot
         UI.toast("Project loaded — " + State.components.length + " components, " + State.nets.length + " nets");
       });
+      markImagesDirty(); // adopt the loaded project (incl. images) into the autosave slot
     } catch (err){
       alert("Could not open file: " + err.message);
     }
@@ -1377,7 +1379,6 @@ function importBoardFile(file){
     catch (err){ alert("Could not import board: " + err.message); return; }
     UI.activeLayerId = null;
     UI.select(null);
-    if (typeof projSetActive === "function") projSetActive(null);   // an imported boardview belongs to no project yet
     UI.rebuildSideSelect(); syncSettings();
     UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
     zoomToFit();

@@ -36,8 +36,10 @@ Projects.refreshBadge = async () => {
   const el = $("#active-project");
   if (!el) return;
   let name = null;
-  if (Projects.supported && Projects.activeId){
-    const meta = await projReadMeta(Projects.activeId);
+  const pid = Projects.activeId;
+  if (Projects.supported && pid){
+    const meta = await projReadMeta(pid);
+    if (Projects.activeId !== pid) return;   // switched meanwhile — that call updates the label
     if (meta) name = meta.name;
   }
   el.style.display = name ? "" : "none";
@@ -57,15 +59,18 @@ function projNewId(prefix){
    versioned or deleted — save the board as a real project to graduate out of it. */
 const PROJ_AUTOSAVE_ID = "_autosave";
 
-async function projAutosaveMirror(json){
+/* `owner` / `tag` = active project and board tag at the moment `json` was taken. Never read
+   Projects.activeId here: by now another board may be open, and this one would overwrite it. */
+async function projAutosaveMirror(json, owner, tag){
   if (!Projects.supported) return;
-  let meta = Projects.activeId ? await projReadMeta(Projects.activeId) : null;
+  let meta = owner ? await projReadMeta(owner) : null;
   if (!meta){
     meta = await projReadMeta(PROJ_AUTOSAVE_ID) || {
       id: PROJ_AUTOSAVE_ID, name: "Autosave",
       created: Date.now(), modified: 0, size: 0, stats: null, thumb: null, versions: [],
     };
     meta.kind = "autosave";
+    meta.boardTag = tag;   // the slot serves every unsaved board in turn — say which one this is
   }
   await projSaveInto(meta, json, null);   // keeps the existing thumbnail
 }
@@ -74,11 +79,10 @@ async function projAutosaveMirror(json){
    tab opens (the board canvas is hidden then, so the zoom-to-fit capture can't flash) */
 async function projRefreshMirrorThumb(){
   try {
-    if (!Projects.supported || typeof boardHasContent !== "function" || !boardHasContent()) return;
-    const meta = await projReadMeta(Projects.activeId || PROJ_AUTOSAVE_ID);
-    if (!meta) return;
-    const t = projCaptureThumb();
-    if (t){ meta.thumb = t; await projWriteMeta(meta); }
+    if (!Projects.supported || typeof pageHasContent !== "function" || !pageHasContent()) return;
+    const pid = Projects.activeId || PROJ_AUTOSAVE_ID, t = projCaptureThumb();   // both of the same moment
+    const meta = t && await projReadMeta(pid);
+    if (meta){ meta.thumb = t; await projWriteMeta(meta); }
   } catch(e){}
 }
 
@@ -219,6 +223,15 @@ function projCaptureThumb(w){
 }
 
 /* ---------------- save / open / delete ---------------- */
+/* The board tagged `tag` was just written into project `pid`, so from now on it belongs there —
+   unless another one was opened while the files were being written. */
+async function projAdopt(pid, tag){
+  if (State.boardTag !== tag) return;
+  if (pid !== Projects.activeId) markDirty();   // the stored session has to name its new project
+  projSetActive(pid);
+  await projDropAutosaveSlot();   // the board graduated into a real project
+}
+
 /* write the LIVE board into a project's current slot (stats/size/thumb refresh) */
 async function projSaveInto(meta, json, thumb){
   const d = await projDir(meta.id, true);
@@ -239,14 +252,14 @@ Projects.saveAsNew = async () => {
     created: Date.now(), modified: Date.now(),
     size: 0, stats: null, thumb: null, versions: [],
   };
+  const tag = State.boardTag;
   try {
     await projSaveInto(meta, serializeProject(), projCaptureThumb());
   } catch(e){
     UI.toast("Could not save the project: " + e.message);
     return;
   }
-  projSetActive(meta.id);
-  await projDropAutosaveSlot();   // the board graduated into a real project
+  await projAdopt(meta.id, tag);
   UI.toast("Saved board as project “" + meta.name + "”");
   Projects.render();
 };
@@ -256,9 +269,9 @@ Projects.save = async (pid) => {
   if (!meta){ UI.toast("That project no longer exists"); Projects.render(); return; }
   if (pid !== Projects.activeId &&
       !confirm("Overwrite “" + meta.name + "” with the board you are editing now? Its previous state is lost unless it was frozen as a version.")) return;
+  const tag = State.boardTag;
   await projSaveInto(meta, serializeProject(), projCaptureThumb());
-  projSetActive(pid);
-  await projDropAutosaveSlot();   // the board graduated into a real project
+  await projAdopt(pid, tag);
   UI.toast("Saved board into “" + meta.name + "”");
   Projects.render();
 };
@@ -269,6 +282,7 @@ Projects.addVersion = async (pid) => {
   if (!meta){ UI.toast("That project no longer exists"); Projects.render(); return; }
   const label = prompt("Version label:", "v" + (meta.versions.length + 1));
   if (label == null) return;
+  const tag = State.boardTag;
   const json = serializeProject();
   const thumb = projCaptureThumb();
   const vid = projNewId("v");
@@ -280,8 +294,7 @@ Projects.addVersion = async (pid) => {
     created: Date.now(), size: json.length, stats: projStatsOf(json), thumb,
   });
   await projSaveInto(meta, json, thumb);
-  projSetActive(pid);
-  await projDropAutosaveSlot();   // the board graduated into a real project
+  await projAdopt(pid, tag);
   Projects.expanded.add(pid);
   UI.toast("Version “" + meta.versions[0].label + "” saved in “" + meta.name + "”");
   Projects.render();
@@ -302,12 +315,13 @@ Projects.open = async (pid, vid) => {
       UI.rebuildSideSelect(); syncSettings();
       UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
       zoomToFit();
-      markImagesDirty(); // adopt the opened project (incl. images) into the autosave slot
-      // opening the autosave slot itself keeps the board "unsaved" (no active project)
-      projSetActive(pid === PROJ_AUTOSAVE_ID ? null : pid);
       EditorTabs.show("visual");
       UI.toast("Opened " + what + " — " + State.components.length + " components, " + State.nets.length + " nets");
     });
+    // at once, not in the callback above: that one waits for the photos, and by then yet another
+    // project may be open. (opening the autosave slot itself keeps the board "unsaved")
+    projSetActive(pid === PROJ_AUTOSAVE_ID ? null : pid);
+    markImagesDirty(); // adopt the opened project (incl. images) into the autosave slot
   } catch(err){
     alert("Could not open project: " + err.message);
   }
@@ -737,7 +751,6 @@ function projExampleCard(){
   const acts = projEl("div", "proj-actions");
   acts.appendChild(projBtn("Open", "Load the example board (replaces the current board)", async () => {
     if (boardHasContent() && !confirm("Open the example board? This replaces the current board. Unsaved work will be lost.")) return;
-    projSetActive(null);
     await loadDefaultProject();
     EditorTabs.show("visual");
   }));

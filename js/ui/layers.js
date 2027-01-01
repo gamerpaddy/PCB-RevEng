@@ -44,13 +44,16 @@ UI.refreshLayerList = () => {
         } else {
           for (const x of State.layers) x.visible = (x === l);
           l.opacity = Math.max(l.opacity, 0.9);
+          markDirty();
         }
         if (typeof toggleFlip === "function" &&
             ((l.side === "back" && !View.flip) || (l.side === "front" && View.flip))) toggleFlip();
         UI.refreshLayerList(); requestRender();
       }
     });
-    card.querySelector(".vis").addEventListener("click", ()=>{ l.visible = !l.visible; UI.refreshLayerList(); requestRender(); });
+    // (layer settings are saved with the project, so each of these asks for an autosave. Not
+    // markImagesDirty: the photos themselves haven't changed)
+    card.querySelector(".vis").addEventListener("click", ()=>{ l.visible = !l.visible; markDirty(); UI.refreshLayerList(); requestRender(); });
     card.querySelector(".del").addEventListener("click", ()=>{
       if (typeof mpBlockImageOp === "function" && mpBlockImageOp()) return;   // host-only in multiplayer
       if (!confirm("Remove layer “" + l.name + "”?")) return;
@@ -71,6 +74,7 @@ UI.refreshLayerList = () => {
           l.mirror = false;
         }
       }
+      markDirty();
       UI.setDrawSide(l.side);
       UI.refreshLayerList(); requestRender();
     });
@@ -80,11 +84,13 @@ UI.refreshLayerList = () => {
       if (l.warp){ // warped layers mirror in image space: W · diag(-1,1)
         l.warp = { a:-l.warp.a, b:-l.warp.b, c:l.warp.c, d:l.warp.d };
       }
+      markDirty();
       requestRender();
     });
     card.querySelector(".lock").addEventListener("change", (e)=>{
       if (typeof mpBlockImageOp === "function" && mpBlockImageOp()){ e.target.checked = l.locked; return; }
       l.locked = e.target.checked;
+      markDirty();
     });
     card.querySelector(".repl").addEventListener("click", (e)=>{
       if (typeof mpBlockImageOp === "function" && mpBlockImageOp()) return;   // host-only in multiplayer
@@ -98,7 +104,7 @@ UI.refreshLayerList = () => {
           } },
       ]);
     });
-    card.querySelector(".op").addEventListener("input", (e)=>{ l.opacity = e.target.value/100; requestRender(); });
+    card.querySelector(".op").addEventListener("input", (e)=>{ l.opacity = e.target.value/100; markDirty(); requestRender(); });
     list.appendChild(card);
   }
   UI.refreshXrayBtn();

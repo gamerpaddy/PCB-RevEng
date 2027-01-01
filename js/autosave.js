@@ -44,17 +44,31 @@ function autosaveTick(){
     : ((fn)=>setTimeout(()=>fn({timeRemaining:()=>5}),0));
   idle(async () => {
     try {
+      // Take the board, its photos, its timeline and its project in ONE step, before the first
+      // await: another project can be opened while the files are being written, and whatever is
+      // read after that belongs to the other one.
+      const tag = State.boardTag, owner = Projects.activeId;
       const full = serializeProject();   // one serialize feeds the session AND the project mirror
-      await storePut("autosave", serializeLight(full));
-      await storePut("autosave_undo", JSON.stringify({ stack: Undo.stack, redo: Undo.redo }));
-      // clear imagesDirty only AFTER the image write succeeds, so a failure re-tries it
-      if (Autosave.imagesDirty){ await storePut("autosave_imgs", serializeImages()); Autosave.imagesDirty = false; }
+      const light = serializeLight(full, owner, tag);
+      const timeline = JSON.stringify({ boardTag: tag, stack: Undo.stack, redo: Undo.redo });
+      const photos = (Autosave.imagesDirty || Autosave.imgsTag !== tag) ? serializeImages(tag) : null;
+      Autosave.imagesDirty = false;
+      // photos first: once the session names the new board they must be there. If they don't fit
+      // the rest is still saved, and they stay pending for the next tick.
+      let photoErr = null;
+      if (photos){
+        try { await storePut("autosave_imgs", photos); Autosave.imgsTag = tag; }
+        catch(e){ photoErr = e; Autosave.imagesDirty = true; }
+      }
+      await storePut("autosave", light);
+      await storePut("autosave_undo", timeline);
+      if (photoErr) throw photoErr;
       Autosave.lastSaved = Date.now();
       await storePut("autosave_meta", JSON.stringify({ savedAt: Autosave.lastSaved }));
-      // mirror the board into its OPFS project: the ACTIVE project when one is open (so
-      // it stays current without a manual 💾 Save), else the special Autosave slot
+      // mirror the board into its OPFS project: the one that was ACTIVE for it (so it stays
+      // current without a manual 💾 Save), else the special Autosave slot
       if (typeof projAutosaveMirror === "function"){
-        try { await projAutosaveMirror(full); } catch(e){}
+        try { await projAutosaveMirror(full, owner, tag); } catch(e){}
       }
     } catch (e){
       // quota / write error — the change is NOT saved, so keep it pending for the next tick
@@ -189,7 +203,6 @@ function loadDefaultProject(overlay, ltext){
       Autosave.restoring = true; // hold off autosave until the project is fully built
       loadProject(text, () => {
         Autosave.restoring = false;
-        if (typeof projSetActive === "function") projSetActive(null);   // the example is not a saved project
         UI.activeLayerId = State.layers[0]?.id ?? null;
         UI.rebuildSideSelect(); syncSettings();
         UI.refreshLayerList(); UI.refreshNets(); UI.refreshInspector();
@@ -209,19 +222,65 @@ function markImagesDirty(){ Autosave.imagesDirty = true; Autosave.dirty = true; 
 
 /* lightweight project JSON WITHOUT the base64 images (the slow part).
    Images are stored separately and only when they actually change, so the
-   2.5 s autosave no longer re-encodes megabytes every tick. Pass an already
-   serialized full-project string to avoid serializing twice. */
-function serializeLight(fullText){
-  const full = JSON.parse(fullText || serializeProject());
+   2.5 s autosave no longer re-encodes megabytes every tick. Takes the already
+   serialized full project, plus the project it belongs to (null = unsaved board) and the
+   tag of the board — a restore needs both, see sessionOwner / sessionPhotos. */
+function serializeLight(fullText, owner, tag){
+  const full = JSON.parse(fullText);
   full.activeLayerId = UI.activeLayerId;   // remember the selected layer across page reloads
+  full.projectId = owner || null;
+  full.boardTag = tag;
   const strip = ls => (ls || []).map(l => { const { dataURL, ...rest } = l; return rest; });
   full.layers = strip(full.layers);                       // legacy flat form
   for (const b of (full.boards || [])) b.layers = strip(b.layers);   // v2 multi-page form
   return JSON.stringify(full);
 }
-function serializeImages(){
+function serializeImages(tag){
   // hosted (URL) layers keep no bytes — only their link (persisted in the light project)
-  return JSON.stringify(allOf("layers").map(l => ({ id: l.id, dataURL: l.url ? "" : l.dataURL })));
+  return JSON.stringify({ boardTag: tag,
+    images: allOf("layers").map(l => ({ id: l.id, dataURL: l.url ? "" : l.dataURL })) });
+}
+
+/* ---------- putting a stored session back together ---------- */
+/* Which project does the session belong to? It says so itself (projectId). The project this
+   browser remembers as the active one can be AHEAD of it — opened or saved just before the page
+   went away — so it only counts if it holds this very board. Never guess: the next autosave
+   overwrites the project with whatever is on screen. null = keep it as an unsaved board. */
+async function sessionOwner(proj){
+  const last = Projects.activeId;
+  if (last && last !== proj.projectId){
+    // the board alone: without photo bytes and without what serializeLight adds
+    const board = ({ projectId, boardTag, activeLayerId, layers, ...rest }) =>
+      JSON.stringify(rest, (k, v) => k === "dataURL" ? undefined : v);
+    try {
+      const copy = await projVersionText(last, null);
+      if (copy && board(JSON.parse(copy)) === board(proj)) return last;
+    } catch(e){}
+  }
+  return proj.projectId && await projReadMeta(proj.projectId) ? proj.projectId : null;
+}
+
+/* Give the session's layers their photos back. The photo file is written separately, so after an
+   interrupted save (or with a second tab open) it can belong to another board, whose layer ids
+   are the same small numbers. Then the board's own copy on the Projects tab has the right ones. */
+async function sessionPhotos(proj, owner){
+  const layersOf = p => (p.layers || []).concat(...(p.boards || []).map(b => b.layers || []));
+  const layers = layersOf(proj);
+  let stored = JSON.parse(await storeGet("autosave_imgs") || "null");
+  if (Array.isArray(stored)) stored = { images: stored };   // written by builds up to 74: no tag
+  let photos = [];
+  if (stored && stored.boardTag === proj.boardTag) photos = stored.images;
+  else if (layers.length){
+    // (all unsaved boards share the Autosave slot, so there the tag has to match too)
+    const slot = owner ? null : await projReadMeta(PROJ_AUTOSAVE_ID);
+    const pid = owner || (slot && slot.boardTag && slot.boardTag === proj.boardTag ? slot.id : null);
+    const copy = pid && await projVersionText(pid, null);
+    if (copy) photos = layersOf(JSON.parse(copy));
+  }
+  const byId = new Map();
+  for (const p of photos) byId.set(p.id, (byId.get(p.id) || []).concat(p.dataURL || ""));
+  // (shift: old sessions can hold two layers with one id — both lists are in the same order)
+  for (const l of layers) l.dataURL = (byId.get(l.id) || []).shift() || l.dataURL || "";
 }
 
 function relTime(ts){
@@ -282,27 +341,26 @@ async function autosaveInit(){
       const meta = await storeGet("autosave_meta");
       if (meta){ try { Autosave.lastSaved = JSON.parse(meta).savedAt; } catch(e){} }
       if (ltext && Autosave.lastSaved) ltext.textContent = "Wait, loading saved session… (saved " + relTime(Autosave.lastSaved) + ")";
-      const imgs = await storeGet("autosave_imgs");
       const undoData = await storeGet("autosave_undo");
       const proj = JSON.parse(light);
-      if (imgs){
-        const map = new Map(JSON.parse(imgs).map(i => [i.id, i.dataURL]));
-        for (const l of (proj.layers || [])) l.dataURL = map.get(l.id) || l.dataURL || "";
-        for (const b of (proj.boards || []))
-          for (const l of (b.layers || [])) l.dataURL = map.get(l.id) || l.dataURL || "";
-      }
+      const owner = await sessionOwner(proj);
+      // a session of build ≤ 74 doesn't name its project, and the last active one holds another board
+      const detached = proj.projectId === undefined && !owner && !!Projects.activeId;
+      await sessionPhotos(proj, owner);
       Autosave.restoring = true;
       loadProject(JSON.stringify(proj), () => {
         // restore the undo/redo timeline (loadProject clears it)
         if (undoData){
           try {
             const u = JSON.parse(undoData);
-            if (Array.isArray(u.stack)) Undo.stack = u.stack;
-            if (Array.isArray(u.redo)) Undo.redo = u.redo;
+            if (u.boardTag === proj.boardTag){   // else it is another board's timeline
+              if (Array.isArray(u.stack)) Undo.stack = u.stack;
+              if (Array.isArray(u.redo)) Undo.redo = u.redo;
+            }
             // the restored snapshots reference last session's image-vault ids; keep this
             // session's allocator above them so an undo can't swap in another layer's
-            // bitmap (see reserveImgIds in state.js)
-            if (typeof reserveImgIds === "function") reserveImgIds(Undo.stack.concat(Undo.redo));
+            // bitmap (see reserveTimelineIds in state.js)
+            reserveTimelineIds(Undo.stack.concat(Undo.redo));
           } catch(e){}
         }
         Autosave.restoring = false;
@@ -312,15 +370,25 @@ async function autosaveInit(){
         if (State.layers.length || State.components.length) zoomToFit();
         if (overlay) overlay.classList.remove("show");
         updateSaveStatus();
-        if (State.components.length || State.layers.length || State.traces.length)
+        if (detached)
+          UI.toast("Session restored as an unsaved board — it differs from the project it was last open with. Save it on the Projects tab to keep it there");
+        else if (State.components.length || State.layers.length || State.traces.length)
           UI.toast("Session restored (saved " + relTime(Autosave.lastSaved) + ") — use “New” to start fresh");
       });
+      projSetActive(owner);
     } else {
       // no saved session → let the user choose: empty project or the bundled sample
+      projSetActive(null);   // a project opened just before the reload is NOT what's on screen
       updateSaveStatus();
       showWelcome(overlay, ltext);
     }
-  } catch (e){ if (overlay) overlay.classList.remove("show"); updateSaveStatus(); }
+  } catch (e){
+    // unreadable session: start with a board that belongs to no project
+    Autosave.restoring = false;
+    projSetActive(null);
+    if (overlay) overlay.classList.remove("show");
+    updateSaveStatus();
+  }
   // periodic save while dirty (self-rescheduling so the interval is user-configurable;
   // pauses during drags and honours the "off" setting — see autosaveTick / Options)
   Autosave.interval = readAutosaveInterval();
